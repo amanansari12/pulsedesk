@@ -9,6 +9,7 @@ from app.db.models.organization import Organization
 from app.db.models.organization_member import OrganizationMember, OrganizationRole
 from app.db.models.sla_policy import SLAPolicy
 from app.db.models.ticket import Ticket, TicketPriority, TicketStatus
+from app.db.models.ticket_comment import TicketComment
 from app.db.models.user import User
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "TicketPriority",
     "TicketStatus",
     "SLAPolicy",
+    "TicketComment",
 ]
