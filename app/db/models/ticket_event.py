@@ -9,11 +9,11 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
-    JSON,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     String,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -42,6 +42,11 @@ class TicketEvent(Base):
             ["organization_id", "ticket_id"],
             ["tickets.organization_id", "tickets.id"],
             name="fk_ticket_event_ticket",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "id",
+            name="uq_ticket_event_organization_id",
         ),
     )
 
