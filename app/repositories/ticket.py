@@ -1,0 +1,220 @@
+"""Repository for ticket database operations."""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models.tag import Tag
+from app.db.models.ticket import Ticket, TicketPriority, TicketStatus
+from app.db.models.ticket_tag import TicketTag
+
+
+class TicketRepository:
+    """Handle database operations related to support tickets."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_by_id(
+        self,
+        ticket_id: UUID,
+        organization_id: UUID,
+    ) -> Ticket | None:
+        """Retrieve a non-deleted ticket within an organization."""
+
+        result = await self.session.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id,
+                Ticket.organization_id == organization_id,
+                Ticket.deleted_at.is_(None),
+            )
+        )
+
+        return result.scalar_one_or_none()
+
+    async def get_by_id_for_update(
+        self,
+        ticket_id: UUID,
+        organization_id: UUID,
+    ) -> Ticket | None:
+        """Retrieve and lock a non-deleted ticket within an organization."""
+
+        result = await self.session.execute(
+            select(Ticket)
+            .where(
+                Ticket.id == ticket_id,
+                Ticket.organization_id == organization_id,
+                Ticket.deleted_at.is_(None),
+            )
+            .with_for_update()
+        )
+
+        return result.scalar_one_or_none()
+
+    async def create(self, ticket: Ticket) -> Ticket:
+        """Create a new support ticket."""
+
+        self.session.add(ticket)
+
+        await self.session.flush()
+        await self.session.refresh(ticket)
+
+        return ticket
+
+    async def update(self, ticket: Ticket) -> Ticket:
+        """Persist changes to an existing support ticket."""
+
+        await self.session.flush()
+        await self.session.refresh(ticket)
+
+        return ticket
+
+    async def soft_delete(
+        self,
+        ticket: Ticket,
+        deleted_at: datetime,
+    ) -> Ticket:
+        """Soft-delete a ticket by setting its deletion timestamp."""
+
+        ticket.deleted_at = deleted_at
+
+        await self.session.flush()
+        await self.session.refresh(ticket)
+
+        return ticket
+
+    # ======================================================================
+    #    FILTERING AND PAGINATION
+    # ======================================================================
+
+    def _build_filtered_query(
+        self,
+        organization_id: UUID,
+        *,
+        status: TicketStatus | None = None,
+        priority: TicketPriority | None = None,
+        assigned_to: UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        tag: str | None = None,
+    ):
+        """Build a ticket query with organization and optional filters."""
+
+        query = select(Ticket).where(
+            Ticket.organization_id == organization_id,
+            Ticket.deleted_at.is_(None),
+        )
+
+        if status is not None:
+            query = query.where(Ticket.status == status)
+
+        if priority is not None:
+            query = query.where(Ticket.priority == priority)
+
+        if assigned_to is not None:
+            query = query.where(Ticket.assigned_to == assigned_to)
+
+        if created_from is not None:
+            query = query.where(Ticket.created_at >= created_from)
+
+        if created_to is not None:
+            query = query.where(Ticket.created_at <= created_to)
+
+        if tag is not None:
+            tag_exists = exists(
+                select(1)
+                .select_from(TicketTag)
+                .join(
+                    Tag,
+                    (Tag.id == TicketTag.tag_id)
+                    & (Tag.organization_id == TicketTag.organization_id),
+                )
+                .where(
+                    TicketTag.ticket_id == Ticket.id,
+                    TicketTag.organization_id == organization_id,
+                    Tag.name == tag,
+                )
+            )
+
+            query = query.where(tag_exists)
+
+        return query
+
+    async def count_all(
+        self,
+        organization_id: UUID,
+        *,
+        status: TicketStatus | None = None,
+        priority: TicketPriority | None = None,
+        assigned_to: UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        tag: str | None = None,
+    ) -> int:
+        """Count tickets matching the provided filters."""
+
+        query = self._build_filtered_query(
+            organization_id,
+            status=status,
+            priority=priority,
+            assigned_to=assigned_to,
+            created_from=created_from,
+            created_to=created_to,
+            tag=tag,
+        )
+
+        count_query = select(func.count()).select_from(query.subquery())
+
+        result = await self.session.execute(count_query)
+
+        return result.scalar_one()
+
+    async def get_all(
+        self,
+        organization_id: UUID,
+        *,
+        status: TicketStatus | None = None,
+        priority: TicketPriority | None = None,
+        assigned_to: UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        tag: str | None = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> tuple[list[Ticket], int]:
+        """Retrieve filtered and paginated tickets for an organization."""
+
+        total = await self.count_all(
+            organization_id,
+            status=status,
+            priority=priority,
+            assigned_to=assigned_to,
+            created_from=created_from,
+            created_to=created_to,
+            tag=tag,
+        )
+
+        query = self._build_filtered_query(
+            organization_id,
+            status=status,
+            priority=priority,
+            assigned_to=assigned_to,
+            created_from=created_from,
+            created_to=created_to,
+            tag=tag,
+        )
+
+        offset = (page - 1) * limit
+
+        query = (
+            query.order_by(Ticket.created_at.desc(), Ticket.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+
+        result = await self.session.execute(query)
+        tickets = list(result.scalars().all())
+
+        return tickets, total
