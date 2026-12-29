@@ -29,9 +29,9 @@ class OrganizationRole(str, enum.Enum):
         Can interact with the organization's support system.
     """
 
-    ADMIN = "ADMIN"
-    AGENT = "AGENT"
-    CUSTOMER = "CUSTOMER"
+    ADMIN = "admin"
+    AGENT = "agent"
+    CUSTOMER = "customer"
 
 
 class OrganizationMember(Base):
@@ -82,7 +82,11 @@ class OrganizationMember(Base):
     # Defines the user's role within the organization.
     # Defaults to CUSTOMER if no role is explicitly provided.
     role: Mapped[OrganizationRole] = mapped_column(
-        Enum(OrganizationRole, name="organization_role"),
+        Enum(
+            OrganizationRole,
+            name="organization_role",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
         nullable=False,
         default=OrganizationRole.CUSTOMER,
     )

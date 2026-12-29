@@ -30,18 +30,18 @@ from app.db.base import Base
 class TicketStatus(str, enum.Enum):
     """Defines the lifecycle statuses of a support ticket."""
 
-    OPEN = "OPEN"
-    IN_PROGRESS = "IN_PROGRESS"
-    WAITING_FOR_CUSTOMER = "WAITING_FOR_CUSTOMER"
-    RESOLVED = "RESOLVED"
-    CLOSED = "CLOSED"
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    WAITING_FOR_CUSTOMER = "waiting_for_customer"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
 
 
 class TicketPriority(str, enum.Enum):
     """Defines the urgency of a support ticket."""
 
-    HIGH = "HIGH"
-    NORMAL = "NORMAL"
+    HIGH = "high"
+    NORMAL = "normal"
 
 
 class Ticket(Base):
@@ -119,14 +119,24 @@ class Ticket(Base):
 
     # Current lifecycle status of the ticket.
     status: Mapped[TicketStatus] = mapped_column(
-        Enum(TicketStatus, name="ticket_status", native_enum=False),
+        Enum(
+            TicketStatus,
+            name="ticket_status",
+            native_enum=False,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
         nullable=False,
         default=TicketStatus.OPEN,
     )
 
     # Urgency level of the ticket.
     priority: Mapped[TicketPriority] = mapped_column(
-        Enum(TicketPriority, name="ticket_priority", native_enum=False),
+        Enum(
+            TicketPriority,
+            name="ticket_priority",
+            native_enum=False,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
         nullable=False,
         default=TicketPriority.NORMAL,
     )

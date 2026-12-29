@@ -41,7 +41,12 @@ class SLAPolicy(Base):
     )
 
     priority: Mapped[TicketPriority] = mapped_column(
-        Enum(TicketPriority, name="sla_priority", native_enum=False),
+        Enum(
+            TicketPriority,
+            name="sla_priority",
+            native_enum=False,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
         nullable=False,
     )
 

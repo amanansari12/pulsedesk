@@ -14,5 +14,3 @@ class Base(DeclarativeBase):
     SQLAlchemy uses Base to keep track of our models
     and their table metadata.
     """
-
-    pass

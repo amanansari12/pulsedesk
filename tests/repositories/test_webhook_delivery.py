@@ -1,0 +1,262 @@
+"""Tests for webhook delivery repository operations."""
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+
+from app.db.models.webhook_delivery import WebhookDelivery
+from app.repositories.webhook_delivery import WebhookDeliveryRepository
+
+
+@pytest.fixture
+def mock_session() -> MagicMock:
+    """Create a mock async database session."""
+
+    session = MagicMock()
+
+    # MOCK ASYNC DATABASE OPERATIONS USED BY THE REPOSITORY.
+    session.execute = AsyncMock()
+    session.flush = AsyncMock()
+    session.refresh = AsyncMock()
+
+    return session
+
+
+@pytest.fixture
+def repository(mock_session: MagicMock) -> WebhookDeliveryRepository:
+    """Create a webhook delivery repository instance."""
+
+    # INJECT THE MOCK SESSION TO AVOID REAL DATABASE OPERATIONS.
+    return WebhookDeliveryRepository(mock_session)
+
+
+@pytest.fixture
+def webhook_delivery() -> WebhookDelivery:
+    """Create a mock webhook delivery record."""
+
+    # CREATE A MOCK DELIVERY WITH THE ATTRIBUTES REQUIRED BY THE REPOSITORY.
+    delivery = MagicMock(spec=WebhookDelivery)
+    delivery.id = uuid4()
+    delivery.organization_id = uuid4()
+    delivery.webhook_endpoint_id = uuid4()
+    delivery.ticket_event_id = uuid4()
+    delivery.payload = {"event": "ticket.created"}
+    delivery.status = "pending"
+    delivery.attempt_count = 0
+    delivery.created_at = datetime.now(UTC)
+    delivery.next_attempt_at = None
+
+    return delivery
+
+
+@pytest.mark.asyncio
+async def test_get_by_id_returns_delivery(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving a webhook delivery by ID."""
+
+    # MOCK THE QUERY RESULT TO RETURN THE REQUESTED DELIVERY.
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = webhook_delivery
+    mock_session.execute.return_value = mock_result
+
+    # REQUEST THE DELIVERY USING ITS ID AND ORGANIZATION ID.
+    result = await repository.get_by_id(
+        webhook_delivery.id,
+        webhook_delivery.organization_id,
+    )
+
+    # VERIFY THE CORRECT DELIVERY IS RETURNED.
+    assert result == webhook_delivery
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_by_id_returns_none(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving a webhook delivery that does not exist."""
+
+    # MOCK THE QUERY RESULT TO REPRESENT A MISSING DELIVERY.
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    # REQUEST A DELIVERY THAT DOES NOT EXIST.
+    result = await repository.get_by_id(
+        webhook_delivery.id,
+        webhook_delivery.organization_id,
+    )
+
+    # VERIFY NONE IS RETURNED WHEN THE DELIVERY IS NOT FOUND.
+    assert result is None
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_by_endpoint_returns_deliveries(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving all deliveries belonging to an endpoint."""
+
+    # MOCK THE QUERY RESULT TO RETURN ONE DELIVERY.
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = [webhook_delivery]
+    mock_session.execute.return_value = mock_result
+
+    # REQUEST DELIVERIES WITHOUT APPLYING A STATUS FILTER.
+    result = await repository.get_by_endpoint(
+        webhook_delivery.webhook_endpoint_id,
+        webhook_delivery.organization_id,
+    )
+
+    # VERIFY THE DELIVERY IS RETURNED.
+    assert result == [webhook_delivery]
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_by_endpoint_returns_empty_list(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving deliveries when an endpoint has none."""
+
+    # MOCK THE QUERY RESULT TO RETURN NO DELIVERIES.
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_session.execute.return_value = mock_result
+
+    # REQUEST DELIVERIES FOR AN ENDPOINT WITHOUT DELIVERY HISTORY.
+    result = await repository.get_by_endpoint(
+        webhook_delivery.webhook_endpoint_id,
+        webhook_delivery.organization_id,
+    )
+
+    # VERIFY AN EMPTY LIST IS RETURNED.
+    assert result == []
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_by_endpoint_with_status_returns_deliveries(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving endpoint deliveries filtered by status."""
+
+    # MOCK THE QUERY RESULT TO RETURN A DELIVERY WITH THE REQUESTED STATUS.
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = [webhook_delivery]
+    mock_session.execute.return_value = mock_result
+
+    # REQUEST ONLY PENDING DELIVERIES.
+    result = await repository.get_by_endpoint(
+        webhook_delivery.webhook_endpoint_id,
+        webhook_delivery.organization_id,
+        status="pending",
+    )
+
+    # VERIFY THE MATCHING DELIVERY IS RETURNED.
+    assert result == [webhook_delivery]
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_due_for_sweeper_returns_deliveries(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving deliveries eligible for sweeper processing."""
+
+    # MOCK THE QUERY RESULT TO RETURN ONE DUE DELIVERY.
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = [webhook_delivery]
+    mock_session.execute.return_value = mock_result
+
+    cutoff = datetime.now(UTC)
+
+    # REQUEST DELIVERIES THAT ARE DUE FOR PROCESSING.
+    result = await repository.get_due_for_sweeper(cutoff)
+
+    # VERIFY THE DELIVERY IS RETURNED.
+    assert result == [webhook_delivery]
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_due_for_sweeper_returns_empty_list(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+) -> None:
+    """Test sweeper retrieval when no deliveries are due."""
+
+    # MOCK THE QUERY RESULT TO RETURN NO DUE DELIVERIES.
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_session.execute.return_value = mock_result
+
+    cutoff = datetime.now(UTC)
+
+    # REQUEST DELIVERIES THAT ARE DUE FOR PROCESSING.
+    result = await repository.get_due_for_sweeper(cutoff)
+
+    # VERIFY AN EMPTY LIST IS RETURNED.
+    assert result == []
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_create_adds_and_flushes_delivery(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test creating a webhook delivery record."""
+
+    # CREATE THE DELIVERY THROUGH THE REPOSITORY.
+    result = await repository.create(webhook_delivery)
+
+    # VERIFY THE DELIVERY IS ADDED TO THE SESSION.
+    assert result == webhook_delivery
+    mock_session.add.assert_called_once_with(webhook_delivery)
+
+    # VERIFY THE SESSION IS FLUSHED AND THE DELIVERY IS REFRESHED.
+    mock_session.flush.assert_awaited_once()
+    mock_session.refresh.assert_awaited_once_with(webhook_delivery)
+
+    # VERIFY THE REPOSITORY DOES NOT COMMIT THE TRANSACTION.
+    mock_session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_flushes_and_refreshes_delivery(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test updating a webhook delivery record."""
+
+    # UPDATE THE DELIVERY THROUGH THE REPOSITORY.
+    result = await repository.update(webhook_delivery)
+
+    # VERIFY THE SAME DELIVERY INSTANCE IS RETURNED.
+    assert result == webhook_delivery
+
+    # VERIFY THE SESSION IS FLUSHED AND THE DELIVERY IS REFRESHED.
+    mock_session.flush.assert_awaited_once()
+    mock_session.refresh.assert_awaited_once_with(webhook_delivery)
+
+    # VERIFY THE REPOSITORY DOES NOT COMMIT THE TRANSACTION.
+    mock_session.commit.assert_not_called()
