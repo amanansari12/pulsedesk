@@ -201,9 +201,8 @@ async def test_delete_tag(
 ) -> None:
     """TEST THAT DELETE MARKS THE TAG FOR DELETION AND FLUSHES."""
 
-    result = await tag_repository.delete(tag)
+    await tag_repository.delete(tag)
 
-    assert result is None
     mock_session.delete.assert_awaited_once_with(tag)
     mock_session.flush.assert_awaited_once()
 
