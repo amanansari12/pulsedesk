@@ -116,6 +116,7 @@ def test_user_update_with_email_only():
 
     assert update.email == "newemail@example.com"
 
+    # Only explicitly provided fields should be included.
     assert update.model_dump(exclude_unset=True) == {"email": "newemail@example.com"}
 
 
@@ -126,11 +127,12 @@ def test_user_update_with_full_name_only():
 
     assert update.full_name == "New Name"
 
+    # Unspecified fields must not appear in the update payload.
     assert update.model_dump(exclude_unset=True) == {"full_name": "New Name"}
 
 
 def test_user_update_with_both_fields():
-    """A user should be able to update both profile fields."""
+    """A user should be able to update email and full name together."""
 
     update = UserUpdate(
         email="newemail@example.com",
@@ -147,6 +149,9 @@ def test_user_update_with_no_fields():
     """An empty update should produce an empty update dictionary."""
 
     update = UserUpdate()
+
+    # No fields were explicitly provided by the client.
+    assert update.model_fields_set == set()
 
     assert update.model_dump(exclude_unset=True) == {}
 
@@ -166,20 +171,47 @@ def test_user_update_rejects_invalid_email():
     ],
 )
 def test_user_update_rejects_invalid_full_name(full_name):
-    """Updated full name must satisfy the length constraints."""
+    """Updated full name must satisfy the minimum and maximum length constraints."""
 
     with pytest.raises(ValidationError):
         UserUpdate(full_name=full_name)
 
 
-def test_user_update_accepts_explicit_none():
-    """The current schema permits explicitly supplied null values."""
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"email": None},
+        {"full_name": None},
+    ],
+)
+def test_user_update_rejects_explicit_none(payload):
+    """Non-nullable profile fields must reject explicitly supplied null values."""
 
-    update = UserUpdate(full_name=None)
+    # Explicit null must not be confused with an omitted field.
+    with pytest.raises(ValidationError):
+        UserUpdate(**payload)
 
-    assert update.full_name is None
 
-    assert update.model_dump(exclude_unset=True) == {"full_name": None}
+def test_user_update_rejects_none_for_both_fields():
+    """Both profile fields must reject explicit null values in the same request."""
+
+    with pytest.raises(ValidationError):
+        UserUpdate(
+            email=None,
+            full_name=None,
+        )
+
+
+def test_user_update_preserves_explicitly_provided_fields():
+    """The schema should distinguish supplied fields from omitted fields."""
+
+    update = UserUpdate(email="newemail@example.com")
+
+    # email was provided, but full_name was omitted.
+    assert update.model_fields_set == {"email"}
+
+    # PATCH payload should contain only the provided email.
+    assert update.model_dump(exclude_unset=True) == {"email": "newemail@example.com"}
 
 
 # ---------------------------------------------------------

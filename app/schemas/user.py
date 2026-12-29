@@ -8,7 +8,7 @@ by the PulseDesk API.
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class UserCreate(BaseModel):
@@ -28,6 +28,15 @@ class UserUpdate(BaseModel):
         min_length=1,
         max_length=255,
     )
+
+    @field_validator("email", "full_name", mode="before")
+    @classmethod
+    def reject_null_values(cls, value: object) -> object:
+        """Prevent explicitly setting non-nullable fields to None."""
+        if value is None:
+            raise ValueError("Field cannot be null.")
+
+        return value
 
 
 class UserResponse(BaseModel):
