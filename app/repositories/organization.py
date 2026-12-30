@@ -26,6 +26,20 @@ class OrganizationRepository:
 
         return result.scalar_one_or_none()
 
+    async def get_by_id_for_update(
+        self,
+        organization_id: UUID,
+    ) -> Organization | None:
+        """Retrieve and lock an organization row for update."""
+
+        result = await self.session.execute(
+            select(Organization)
+            .where(Organization.id == organization_id)
+            .with_for_update()
+        )
+
+        return result.scalar_one_or_none()
+
     async def get_by_slug(
         self,
         slug: str,
