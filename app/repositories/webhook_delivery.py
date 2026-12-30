@@ -31,6 +31,42 @@ class WebhookDeliveryRepository:
 
         return result.scalar_one_or_none()
 
+    async def get_for_update(
+        self,
+        delivery_id: UUID,
+    ) -> WebhookDelivery | None:
+        """
+        Retrieve and lock an eligible webhook delivery.
+
+        The row-level lock prevents multiple workers from processing
+        the same delivery concurrently.
+
+        Args:
+            delivery_id: UUID of the webhook delivery to claim.
+
+        Returns:
+            The locked delivery if it is pending or retrying.
+            None if it does not exist, is already in a final state,
+            or another transaction currently holds its lock.
+
+        Note:
+            The caller must execute this method inside an active
+            database transaction and keep that transaction open
+            while processing the delivery.
+        """
+
+        result = await self.session.execute(
+            select(WebhookDelivery)
+            .where(
+                WebhookDelivery.id == delivery_id,
+                WebhookDelivery.status.in_(("pending", "retrying")),
+            )
+            # Skip deliveries currently locked by another worker.
+            .with_for_update(skip_locked=True)
+        )
+
+        return result.scalar_one_or_none()
+
     async def get_by_endpoint(
         self,
         endpoint_id: UUID,

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.db.models.webhook_delivery import WebhookDelivery
 from app.repositories.webhook_delivery import WebhookDeliveryRepository
@@ -260,3 +261,86 @@ async def test_update_flushes_and_refreshes_delivery(
 
     # VERIFY THE REPOSITORY DOES NOT COMMIT THE TRANSACTION.
     mock_session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_for_update_returns_eligible_delivery(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test claiming an eligible webhook delivery."""
+
+    # Mock PostgreSQL's query result to return the delivery.
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = webhook_delivery
+    mock_session.execute.return_value = mock_result
+
+    # Attempt to claim the delivery.
+    result = await repository.get_for_update(webhook_delivery.id)
+
+    # Verify the eligible delivery is returned.
+    assert result == webhook_delivery
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_for_update_returns_none_when_unavailable(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test claiming a delivery that is unavailable or ineligible."""
+
+    # Simulate PostgreSQL returning no matching unlocked row.
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    # Attempt to claim the unavailable delivery.
+    result = await repository.get_for_update(webhook_delivery.id)
+
+    # Verify no delivery is returned.
+    assert result is None
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_for_update_uses_skip_locked(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test that delivery claiming uses PostgreSQL row locking."""
+
+    # Prepare a mocked query result.
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = webhook_delivery
+    mock_session.execute.return_value = mock_result
+
+    # Execute the repository method.
+    await repository.get_for_update(webhook_delivery.id)
+
+    # Retrieve the SQLAlchemy statement passed to execute().
+    statement = mock_session.execute.await_args.args[0]
+
+    # Compile the statement using PostgreSQL's SQL dialect.
+    compiled_statement = statement.compile(
+        dialect=postgresql.dialect(),
+    )
+
+    sql = str(compiled_statement).upper()
+
+    # Verify PostgreSQL row locking and skip-locked behaviour.
+    assert "FOR UPDATE" in sql
+    assert "SKIP LOCKED" in sql
+
+    # Verify only pending and retrying deliveries are eligible.
+    assert "STATUS IN" in sql
+    # Verify that only pending and retrying deliveries are eligible.
+
+    status_values = next(
+        value for value in compiled_statement.params.values() if isinstance(value, list)
+    )
+
+    assert status_values == ["pending", "retrying"]
