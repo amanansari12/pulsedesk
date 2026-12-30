@@ -93,6 +93,7 @@ class TicketRepository:
         self,
         organization_id: UUID,
         *,
+        created_by: UUID | None = None,
         status: TicketStatus | None = None,
         priority: TicketPriority | None = None,
         assigned_to: UUID | None = None,
@@ -106,6 +107,9 @@ class TicketRepository:
             Ticket.organization_id == organization_id,
             Ticket.deleted_at.is_(None),
         )
+
+        if created_by is not None:
+            query = query.where(Ticket.created_by == created_by)
 
         if status is not None:
             query = query.where(Ticket.status == status)
@@ -146,6 +150,7 @@ class TicketRepository:
         self,
         organization_id: UUID,
         *,
+        created_by: UUID | None = None,
         status: TicketStatus | None = None,
         priority: TicketPriority | None = None,
         assigned_to: UUID | None = None,
@@ -157,6 +162,7 @@ class TicketRepository:
 
         query = self._build_filtered_query(
             organization_id,
+            created_by=created_by,
             status=status,
             priority=priority,
             assigned_to=assigned_to,
@@ -175,6 +181,7 @@ class TicketRepository:
         self,
         organization_id: UUID,
         *,
+        created_by: UUID | None = None,
         status: TicketStatus | None = None,
         priority: TicketPriority | None = None,
         assigned_to: UUID | None = None,
@@ -188,6 +195,7 @@ class TicketRepository:
 
         total = await self.count_all(
             organization_id,
+            created_by=created_by,
             status=status,
             priority=priority,
             assigned_to=assigned_to,

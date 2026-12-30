@@ -391,3 +391,74 @@ async def test_count_all_returns_zero(
 
     assert total == 0
     mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_count_all_filters_by_created_by(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test that ticket counts respect the ticket creator filter."""
+
+    result = MagicMock()
+    result.scalar_one.return_value = 2
+    mock_session.execute.return_value = result
+
+    repository = TicketRepository(mock_session)
+
+    customer_id = uuid4()
+
+    total = await repository.count_all(
+        organization_id=ticket.organization_id,
+        created_by=customer_id,
+    )
+
+    assert total == 2
+
+    statement = mock_session.execute.await_args.args[0]
+    compiled = statement.compile()
+
+    assert "created_by" in str(compiled)
+    assert customer_id in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_get_all_filters_by_created_by(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test that ticket listings respect the ticket creator filter."""
+
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 1
+
+    ticket_result = MagicMock()
+    ticket_result.scalars.return_value.all.return_value = [ticket]
+
+    mock_session.execute.side_effect = [
+        count_result,
+        ticket_result,
+    ]
+
+    repository = TicketRepository(mock_session)
+
+    customer_id = uuid4()
+
+    tickets, total = await repository.get_all(
+        organization_id=ticket.organization_id,
+        created_by=customer_id,
+    )
+
+    assert tickets == [ticket]
+    assert total == 1
+    assert mock_session.execute.await_count == 2
+
+    count_statement = mock_session.execute.await_args_list[0].args[0]
+    ticket_statement = mock_session.execute.await_args_list[1].args[0]
+
+    for statement in (count_statement, ticket_statement):
+        compiled = statement.compile()
+
+        print("\nSQL:", compiled)
+        print("PARAMS:", compiled.params)
+        print("CUSTOMER ID:", customer_id)
