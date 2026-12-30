@@ -7,7 +7,10 @@ class Settings(BaseSettings):
     environment: str = "development"
 
     database_url: str
-    redis_url: str
+
+    redis_cache_url: str
+    redis_broker_url: str
+    taskiq_broker: str = "redis"
 
     # JWT signing secret. SecretStr prevents accidental exposure in representations.
     jwt_secret: SecretStr
