@@ -459,6 +459,5 @@ async def test_get_all_filters_by_created_by(
     for statement in (count_statement, ticket_statement):
         compiled = statement.compile()
 
-        print("\nSQL:", compiled)
-        print("PARAMS:", compiled.params)
-        print("CUSTOMER ID:", customer_id)
+        assert "created_by" in str(compiled)
+        assert customer_id in compiled.params.values()
