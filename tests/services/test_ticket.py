@@ -30,6 +30,7 @@ _REPOSITORY_METHODS = (
     "get_by_id",
     "get_by_id_for_update",
     "get_all",
+    "get_by_ticket",
     "create",
     "update",
     "soft_delete",
@@ -124,6 +125,7 @@ def ticket_service() -> tuple[TicketService, FakeTransaction, AsyncMock]:
     set_async_mock(service.ticket_repository, "create")
     set_async_mock(service.ticket_repository, "update")
     set_async_mock(service.ticket_repository, "soft_delete")
+    set_async_mock(service.ticket_event_repository, "get_by_ticket")
 
     set_async_mock(service.ticket_event_repository, "create")
     set_async_mock(service.webhook_delivery_repository, "create")
@@ -1034,7 +1036,7 @@ async def test_update_ticket_priority_change_requires_sla_policy(
             TicketStatus.OPEN,
             TicketStatus.RESOLVED,
             OrganizationRole.AGENT,
-            "ticket.status_changed",
+            "ticket.resolved",
         ),
         (
             TicketStatus.IN_PROGRESS,
@@ -1046,7 +1048,7 @@ async def test_update_ticket_priority_change_requires_sla_policy(
             TicketStatus.IN_PROGRESS,
             TicketStatus.RESOLVED,
             OrganizationRole.AGENT,
-            "ticket.status_changed",
+            "ticket.resolved",
         ),
         (
             TicketStatus.IN_PROGRESS,
@@ -1064,7 +1066,7 @@ async def test_update_ticket_priority_change_requires_sla_policy(
             TicketStatus.WAITING_FOR_CUSTOMER,
             TicketStatus.RESOLVED,
             OrganizationRole.AGENT,
-            "ticket.status_changed",
+            "ticket.resolved",
         ),
         (
             TicketStatus.RESOLVED,
@@ -1495,6 +1497,56 @@ async def test_assign_ticket_returns_404_for_missing_ticket(
     assert transaction.rolled_back is True
 
 
+async def test_assign_ticket_persists_outbox_before_dispatch(
+    ticket_service: Any,
+) -> None:
+    service, transaction, enqueue = ticket_service
+
+    actor_id = uuid4()
+    assignee_id = uuid4()
+    organization_id = uuid4()
+    ticket = make_ticket(organization_id=organization_id)
+    endpoint_id = uuid4()
+
+    service.membership_repository.get_by_user_and_organization.side_effect = [
+        make_membership(OrganizationRole.AGENT),
+        make_membership(OrganizationRole.AGENT),
+    ]
+    service.ticket_repository.get_by_id_for_update.return_value = ticket
+    service.ticket_repository.update.return_value = ticket
+
+    configure_event_persistence(service)
+    delivery_ids = configure_webhooks(
+        service,
+        endpoint_ids=[endpoint_id],
+    )
+
+    async def assert_commit_before_enqueue(delivery_id: UUID) -> None:
+        assert transaction.committed is True
+        assert delivery_id in delivery_ids
+
+    enqueue.side_effect = assert_commit_before_enqueue
+
+    result = await service.assign_ticket(
+        actor_user_id=actor_id,
+        organization_id=organization_id,
+        ticket_id=ticket.id,
+        assignee_user_id=assignee_id,
+    )
+
+    assert result.assigned_to == assignee_id
+
+    service.ticket_repository.update.assert_awaited_once_with(ticket)
+    service.ticket_event_repository.create.assert_awaited_once()
+    service.webhook_delivery_repository.create.assert_awaited_once()
+
+    event = service.ticket_event_repository.create.await_args.args[0]
+    assert event.event_type == "ticket.assigned"
+
+    assert transaction.committed is True
+    assert enqueue.await_count == 1
+
+
 # ---------------------------------------------------------------------------
 # Soft-delete ticket
 # ---------------------------------------------------------------------------
@@ -1790,3 +1842,162 @@ async def test_all_reads_and_mutations_return_404_for_missing_membership(
     assert_error_code(delete_error.value, "ORGANIZATION_NOT_FOUND")
 
     enqueue.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Retrieve ticket event history
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "role",
+    [OrganizationRole.AGENT, OrganizationRole.ADMIN],
+)
+async def test_get_ticket_events_allows_staff_members(
+    ticket_service: Any,
+    role: OrganizationRole,
+) -> None:
+    service, _, _ = ticket_service
+    actor_id = uuid4()
+    organization_id = uuid4()
+    ticket = make_ticket(organization_id=organization_id)
+
+    events = [
+        SimpleNamespace(id=uuid4(), event_type="ticket.created"),
+        SimpleNamespace(id=uuid4(), event_type="ticket.updated"),
+    ]
+
+    service.membership_repository.get_by_user_and_organization.return_value = (
+        make_membership(role)
+    )
+    service.ticket_repository.get_by_id.return_value = ticket
+    service.ticket_event_repository.get_by_ticket.return_value = events
+
+    result = await service.get_ticket_events(
+        actor_user_id=actor_id,
+        organization_id=organization_id,
+        ticket_id=ticket.id,
+    )
+
+    assert result == events
+
+    service.ticket_event_repository.get_by_ticket.assert_awaited_once_with(
+        ticket_id=ticket.id,
+        organization_id=organization_id,
+    )
+
+
+async def test_get_ticket_events_allows_customer_to_read_own_ticket(
+    ticket_service: Any,
+) -> None:
+    service, _, _ = ticket_service
+    customer_id = uuid4()
+    organization_id = uuid4()
+
+    ticket = make_ticket(
+        organization_id=organization_id,
+        created_by=customer_id,
+    )
+    events = [
+        SimpleNamespace(id=uuid4(), event_type="ticket.created"),
+    ]
+
+    service.membership_repository.get_by_user_and_organization.return_value = (
+        make_membership(OrganizationRole.CUSTOMER)
+    )
+    service.ticket_repository.get_by_id.return_value = ticket
+    service.ticket_event_repository.get_by_ticket.return_value = events
+
+    result = await service.get_ticket_events(
+        actor_user_id=customer_id,
+        organization_id=organization_id,
+        ticket_id=ticket.id,
+    )
+
+    assert result == events
+
+    service.ticket_event_repository.get_by_ticket.assert_awaited_once_with(
+        ticket_id=ticket.id,
+        organization_id=organization_id,
+    )
+
+
+async def test_get_ticket_events_hides_another_customers_ticket(
+    ticket_service: Any,
+) -> None:
+    service, _, _ = ticket_service
+    actor_id = uuid4()
+    organization_id = uuid4()
+
+    ticket = make_ticket(
+        organization_id=organization_id,
+        created_by=uuid4(),
+    )
+
+    service.membership_repository.get_by_user_and_organization.return_value = (
+        make_membership(OrganizationRole.CUSTOMER)
+    )
+    service.ticket_repository.get_by_id.return_value = ticket
+
+    with pytest.raises(NotFoundError) as exc_info:
+        await service.get_ticket_events(
+            actor_user_id=actor_id,
+            organization_id=organization_id,
+            ticket_id=ticket.id,
+        )
+
+    assert_error_code(exc_info.value, "TICKET_NOT_FOUND")
+
+    service.ticket_event_repository.get_by_ticket.assert_not_awaited()
+
+
+async def test_get_ticket_events_returns_not_found_for_missing_membership(
+    ticket_service: Any,
+) -> None:
+    service, _, _ = ticket_service
+    actor_id = uuid4()
+    organization_id = uuid4()
+    ticket_id = uuid4()
+
+    service.membership_repository.get_by_user_and_organization.return_value = None
+
+    with pytest.raises(NotFoundError) as exc_info:
+        await service.get_ticket_events(
+            actor_user_id=actor_id,
+            organization_id=organization_id,
+            ticket_id=ticket_id,
+        )
+
+    assert_error_code(exc_info.value, "ORGANIZATION_NOT_FOUND")
+
+    service.ticket_repository.get_by_id.assert_not_awaited()
+    service.ticket_event_repository.get_by_ticket.assert_not_awaited()
+
+
+async def test_get_ticket_events_returns_not_found_for_missing_ticket(
+    ticket_service: Any,
+) -> None:
+    service, _, _ = ticket_service
+    actor_id = uuid4()
+    organization_id = uuid4()
+    ticket_id = uuid4()
+
+    service.membership_repository.get_by_user_and_organization.return_value = (
+        make_membership(OrganizationRole.AGENT)
+    )
+    service.ticket_repository.get_by_id.return_value = None
+
+    with pytest.raises(NotFoundError) as exc_info:
+        await service.get_ticket_events(
+            actor_user_id=actor_id,
+            organization_id=organization_id,
+            ticket_id=ticket_id,
+        )
+
+    assert_error_code(exc_info.value, "TICKET_NOT_FOUND")
+
+    service.ticket_repository.get_by_id.assert_awaited_once_with(
+        ticket_id=ticket_id,
+        organization_id=organization_id,
+    )
+    service.ticket_event_repository.get_by_ticket.assert_not_awaited()

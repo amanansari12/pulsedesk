@@ -292,6 +292,49 @@ class TicketService:
         return ticket
 
     # ======================================================================
+    # GET TICKET HISTORY
+    # ======================================================================
+
+    async def get_ticket_events(
+        self,
+        actor_user_id: UUID,
+        organization_id: UUID,
+        ticket_id: UUID,
+    ) -> list[TicketEvent]:
+        """Retrieve ticket event history with organization and ownership checks."""
+
+        membership = await self._get_membership(
+            actor_user_id,
+            organization_id,
+        )
+
+        ticket = await self.ticket_repository.get_by_id(
+            ticket_id=ticket_id,
+            organization_id=organization_id,
+        )
+
+        if ticket is None:
+            raise NotFoundError(
+                "Ticket not found.",
+                code="TICKET_NOT_FOUND",
+            )
+
+        # Customers can only access events for tickets they created.
+        if (
+            membership.role == OrganizationRole.CUSTOMER
+            and ticket.created_by != actor_user_id
+        ):
+            raise NotFoundError(
+                "Ticket not found.",
+                code="TICKET_NOT_FOUND",
+            )
+
+        return await self.ticket_event_repository.get_by_ticket(
+            ticket_id=ticket_id,
+            organization_id=organization_id,
+        )
+
+    # ======================================================================
     # RETRIEVE PAGINATED TICKETS
     # ======================================================================
 
@@ -579,7 +622,12 @@ class TicketService:
 
             ticket.status = new_status
 
-            event_type = "ticket.reopened" if is_reopening else "ticket.status_changed"
+            if is_reopening:
+                event_type = "ticket.reopened"
+            elif new_status == TicketStatus.RESOLVED:
+                event_type = "ticket.resolved"
+            else:
+                event_type = "ticket.status_changed"
 
             # 7. Persist changes.
             ticket = await self.ticket_repository.update(ticket)
