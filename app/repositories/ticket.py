@@ -206,6 +206,7 @@ class TicketRepository:
 
         query = self._build_filtered_query(
             organization_id,
+            created_by=created_by,
             status=status,
             priority=priority,
             assigned_to=assigned_to,
