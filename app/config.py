@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     # JWT signing secret. SecretStr prevents accidental exposure in representations.
     jwt_secret: SecretStr
 
+    # Encryption key used to protect webhook signing secrets.
+    webhook_secret_encryption_key: SecretStr | None = None
+
     # Authentication token lifetimes.
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
