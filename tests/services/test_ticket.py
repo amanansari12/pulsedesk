@@ -1136,6 +1136,8 @@ async def test_change_ticket_status_accepts_allowed_lifecycle_transition(
         assert result.resolved_at.tzinfo is UTC
     elif expected_event == "ticket.reopened":
         assert result.resolved_at is None
+    elif old_status == TicketStatus.RESOLVED and new_status == TicketStatus.CLOSED:
+        assert result.resolved_at == previous_resolved_at
 
 
 @pytest.mark.parametrize(
