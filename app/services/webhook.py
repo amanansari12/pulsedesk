@@ -2,8 +2,10 @@
 
 import asyncio
 import ipaddress
+import logging
 import secrets
 import socket
+from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -13,7 +15,7 @@ from pydantic import HttpUrl
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.db.models import (
     OrganizationMember,
     OrganizationRole,
@@ -24,6 +26,7 @@ from app.repositories.organization_member import OrganizationMemberRepository
 from app.repositories.webhook_delivery import WebhookDeliveryRepository
 from app.repositories.webhook_endpoint import WebhookEndpointRepository
 from app.schemas.webhook_endpoint import WebhookEndpointCreate, WebhookEndpointUpdate
+from app.services.dispatcher import JobDispatcher
 
 DeliveryStatus = Literal[
     "pending",
@@ -32,12 +35,19 @@ DeliveryStatus = Literal[
     "failed",
 ]
 
+logger = logging.getLogger(__name__)
+
 
 class WebhookService:
     """Manage organization webhook endpoints and delivery history."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        job_dispatcher: JobDispatcher,
+    ) -> None:
         self.session = session
+        self.job_dispatcher = job_dispatcher
 
         self.endpoint_repository = WebhookEndpointRepository(session)
         self.delivery_repository = WebhookDeliveryRepository(session)
@@ -354,3 +364,94 @@ class WebhookService:
             organization_id=organization_id,
             status=status,
         )
+
+    # ---------------------------------------------------------
+    # Manual Retry by Admin for Failed webhook deliveries
+    # ---------------------------------------------------------
+    async def retry_delivery(
+        self,
+        actor_user_id: UUID,
+        organization_id: UUID,
+        webhook_id: UUID,
+        delivery_id: UUID,
+    ) -> WebhookDelivery:
+        """
+        Manually retry a failed webhook delivery.
+
+        Only organization administrators can retry deliveries.
+        The delivery must belong to the specified webhook endpoint
+        and organization.
+
+        The database transaction is committed before the background
+        job is dispatched. If dispatching fails, the sweeper can
+        recover the pending delivery.
+        """
+
+        async with self.session.begin():
+            # 1. Verify that the caller is an organization administrator.
+            await self._get_admin_membership(
+                actor_user_id,
+                organization_id,
+            )
+
+            # 2. Retrieve the webhook endpoint within this organization.
+            endpoint = await self.endpoint_repository.get_by_id(
+                endpoint_id=webhook_id,
+                organization_id=organization_id,
+            )
+
+            if endpoint is None:
+                raise NotFoundError(
+                    "Webhook endpoint not found.",
+                    code="WEBHOOK_NOT_FOUND",
+                )
+
+            # 3. An inactive endpoint cannot receive webhook deliveries.
+            if not endpoint.is_active:
+                raise ConflictError(
+                    "Cannot retry a delivery for an inactive webhook endpoint.",
+                    code="WEBHOOK_INACTIVE",
+                )
+
+            # 4. Retrieve and lock the delivery.
+            delivery = await self.delivery_repository.get_for_manual_retry(
+                delivery_id=delivery_id,
+                endpoint_id=webhook_id,
+                organization_id=organization_id,
+            )
+
+            if delivery is None:
+                raise NotFoundError(
+                    "Webhook delivery not found.",
+                    code="WEBHOOK_DELIVERY_NOT_FOUND",
+                )
+
+            # 5. Only failed deliveries can be manually retried.
+            if delivery.status != "failed":
+                raise ConflictError(
+                    "Only failed webhook deliveries can be retried.",
+                    code="WEBHOOK_DELIVERY_NOT_FAILED",
+                )
+
+            # 6. Reset the delivery state for another attempt.
+            # Preserve attempt_count and the existing attempt history.
+            delivery.status = "pending"
+            delivery.next_attempt_at = datetime.now(UTC)
+            delivery.last_error = None
+            delivery.last_status_code = None
+            delivery.delivered_at = None
+
+            delivery = await self.delivery_repository.update(delivery)
+
+        # 7. The transaction has committed. Dispatch outside it.
+        try:
+            await self.job_dispatcher.enqueue_webhook_delivery(delivery.id)
+        except Exception:
+            logger.exception(
+                "Failed to enqueue manually retried webhook delivery %s. "
+                "The delivery remains pending and will be recovered "
+                "by the webhook delivery sweeper.",
+                delivery.id,
+            )
+
+        return delivery

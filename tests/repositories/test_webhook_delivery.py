@@ -101,6 +101,85 @@ async def test_get_by_id_returns_none(
 
 
 @pytest.mark.asyncio
+async def test_get_for_manual_retry_returns_delivery(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test retrieving a delivery for manual retry."""
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = webhook_delivery
+    mock_session.execute.return_value = mock_result
+
+    result = await repository.get_for_manual_retry(
+        delivery_id=webhook_delivery.id,
+        endpoint_id=webhook_delivery.webhook_endpoint_id,
+        organization_id=webhook_delivery.organization_id,
+    )
+
+    assert result is webhook_delivery
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_for_manual_retry_returns_none_when_not_found(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test manual retry lookup when delivery is unavailable."""
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    result = await repository.get_for_manual_retry(
+        delivery_id=webhook_delivery.id,
+        endpoint_id=uuid4(),
+        organization_id=webhook_delivery.organization_id,
+    )
+
+    assert result is None
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_for_manual_retry_uses_row_lock_and_scopes_query(
+    repository: WebhookDeliveryRepository,
+    mock_session: MagicMock,
+    webhook_delivery: WebhookDelivery,
+) -> None:
+    """Test manual retry lookup uses locking and ownership filters."""
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = webhook_delivery
+    mock_session.execute.return_value = mock_result
+
+    await repository.get_for_manual_retry(
+        delivery_id=webhook_delivery.id,
+        endpoint_id=webhook_delivery.webhook_endpoint_id,
+        organization_id=webhook_delivery.organization_id,
+    )
+
+    statement = mock_session.execute.await_args.args[0]
+
+    compiled = statement.compile(
+        dialect=postgresql.dialect(),
+    )
+
+    sql = str(compiled).upper()
+
+    assert "FOR UPDATE" in sql
+    assert "WEBHOOK_ENDPOINT_ID" in sql
+    assert "ORGANIZATION_ID" in sql
+
+    assert webhook_delivery.id in compiled.params.values()
+    assert webhook_delivery.webhook_endpoint_id in compiled.params.values()
+    assert webhook_delivery.organization_id in compiled.params.values()
+
+
+@pytest.mark.asyncio
 async def test_get_by_endpoint_returns_deliveries(
     repository: WebhookDeliveryRepository,
     mock_session: MagicMock,

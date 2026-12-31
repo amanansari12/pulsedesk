@@ -11,7 +11,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.db.models import OrganizationRole, WebhookEndpoint
 from app.schemas.webhook_endpoint import WebhookEndpointCreate, WebhookEndpointUpdate
 from app.services.webhook import WebhookService
@@ -30,6 +30,15 @@ def async_mock(
 
     repository = getattr(cast(Any, service), repository_name)
     return cast(AsyncMock, getattr(repository, method_name))
+
+
+def dispatcher_mock(service: WebhookService) -> AsyncMock:
+    """Retrieve the asynchronous webhook dispatcher mock."""
+
+    return cast(
+        AsyncMock,
+        service.job_dispatcher.enqueue_webhook_delivery,
+    )
 
 
 class FakeTransaction:
@@ -70,7 +79,14 @@ def service(transaction: FakeTransaction) -> WebhookService:
     session = MagicMock(spec=AsyncSession)
     session.begin.return_value = transaction
 
-    webhook_service = WebhookService(session=session)
+    dispatcher = MagicMock()
+    dispatcher.enqueue_webhook_delivery = AsyncMock()
+
+    webhook_service = WebhookService(
+        session=session,
+        job_dispatcher=dispatcher,
+    )
+
     mocked_service = cast(Any, webhook_service)
 
     mocked_service.membership_repository = MagicMock()
@@ -89,6 +105,8 @@ def service(transaction: FakeTransaction) -> WebhookService:
         ],
         "delivery_repository": [
             "get_by_endpoint",
+            "get_for_manual_retry",
+            "update",
         ],
     }
 
@@ -118,9 +136,11 @@ def webhook_id() -> UUID:
 
 @pytest.fixture
 def webhook_data() -> WebhookEndpointCreate:
-    return WebhookEndpointCreate(
-        url="https://example.com/webhooks",
-        event_types=["ticket.created"],
+    return WebhookEndpointCreate.model_validate(
+        {
+            "url": "https://example.com/webhooks",
+            "event_types": ["ticket.created"],
+        }
     )
 
 
@@ -146,6 +166,22 @@ def create_webhook_endpoint(
     endpoint.secret_encrypted = "encrypted-secret"
 
     return endpoint
+
+
+def create_webhook_delivery(delivery_id: UUID) -> MagicMock:
+    """Create a mocked failed webhook delivery."""
+
+    delivery = MagicMock()
+    delivery.id = delivery_id
+    delivery.status = "failed"
+    delivery.attempt_count = 6
+    delivery.last_attempt_at = None
+    delivery.next_attempt_at = None
+    delivery.last_error = "Connection timed out"
+    delivery.last_status_code = None
+    delivery.delivered_at = None
+
+    return delivery
 
 
 def configure_membership(
@@ -667,3 +703,345 @@ async def test_get_deliveries_fails_for_webhook_outside_organization(
         "delivery_repository",
         "get_by_endpoint",
     ).assert_not_awaited()
+
+
+# ===============================
+# Successful Manual Retry
+# ===============================
+
+
+@pytest.mark.asyncio
+async def test_admin_can_retry_failed_delivery(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """An administrator can manually retry a failed delivery."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    endpoint = create_webhook_endpoint(
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+    )
+
+    delivery_id = uuid4()
+    delivery = create_webhook_delivery(delivery_id)
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = endpoint
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).return_value = delivery
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "update",
+    ).return_value = delivery
+
+    result = await service.retry_delivery(
+        actor_user_id=actor_user_id,
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+        delivery_id=delivery_id,
+    )
+
+    assert result is delivery
+    assert delivery.status == "pending"
+    assert delivery.next_attempt_at is not None
+    assert delivery.last_error is None
+    assert delivery.last_status_code is None
+    assert delivery.delivered_at is None
+
+    # The historical attempt counter must not be reset.
+    assert delivery.attempt_count == 6
+
+    assert transaction.committed is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "update",
+    ).assert_awaited_once_with(delivery)
+
+    dispatcher_mock(service).assert_awaited_once_with(delivery_id)
+
+
+@pytest.mark.asyncio
+async def test_non_admin_cannot_retry_delivery(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """Only administrators can manually retry deliveries."""
+
+    configure_membership(service, OrganizationRole.AGENT)
+
+    with pytest.raises(ForbiddenError) as exc_info:
+        await service.retry_delivery(
+            actor_user_id=actor_user_id,
+            organization_id=organization_id,
+            webhook_id=webhook_id,
+            delivery_id=uuid4(),
+        )
+
+    assert exc_info.value.code == "ADMIN_REQUIRED"
+    assert transaction.rolled_back is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).assert_not_awaited()
+
+    dispatcher_mock(service).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_fails_when_webhook_does_not_exist(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """Retry fails when the webhook endpoint cannot be found."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = None
+
+    with pytest.raises(NotFoundError) as exc_info:
+        await service.retry_delivery(
+            actor_user_id=actor_user_id,
+            organization_id=organization_id,
+            webhook_id=webhook_id,
+            delivery_id=uuid4(),
+        )
+
+    assert exc_info.value.code == "WEBHOOK_NOT_FOUND"
+    assert transaction.rolled_back is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).assert_not_awaited()
+
+    dispatcher_mock(service).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_fails_for_inactive_webhook(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """A delivery cannot be retried through an inactive endpoint."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    endpoint = create_webhook_endpoint(
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+        is_active=False,
+    )
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = endpoint
+
+    with pytest.raises(ConflictError) as exc_info:
+        await service.retry_delivery(
+            actor_user_id=actor_user_id,
+            organization_id=organization_id,
+            webhook_id=webhook_id,
+            delivery_id=uuid4(),
+        )
+
+    assert exc_info.value.code == "WEBHOOK_INACTIVE"
+    assert transaction.rolled_back is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).assert_not_awaited()
+
+    dispatcher_mock(service).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_fails_when_delivery_does_not_exist(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """Retry fails when delivery is not found under the endpoint."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    endpoint = create_webhook_endpoint(
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+    )
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = endpoint
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).return_value = None
+
+    with pytest.raises(NotFoundError) as exc_info:
+        await service.retry_delivery(
+            actor_user_id=actor_user_id,
+            organization_id=organization_id,
+            webhook_id=webhook_id,
+            delivery_id=uuid4(),
+        )
+
+    assert exc_info.value.code == "WEBHOOK_DELIVERY_NOT_FOUND"
+    assert transaction.rolled_back is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "update",
+    ).assert_not_awaited()
+
+    dispatcher_mock(service).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_fails_when_delivery_is_not_failed(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """Only failed deliveries can be manually retried."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    endpoint = create_webhook_endpoint(
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+    )
+
+    delivery = create_webhook_delivery(uuid4())
+    delivery.status = "pending"
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = endpoint
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).return_value = delivery
+
+    with pytest.raises(ConflictError) as exc_info:
+        await service.retry_delivery(
+            actor_user_id=actor_user_id,
+            organization_id=organization_id,
+            webhook_id=webhook_id,
+            delivery_id=delivery.id,
+        )
+
+    assert exc_info.value.code == "WEBHOOK_DELIVERY_NOT_FAILED"
+    assert transaction.rolled_back is True
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "update",
+    ).assert_not_awaited()
+
+    dispatcher_mock(service).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_remains_committed_when_dispatch_fails(
+    service: WebhookService,
+    transaction: FakeTransaction,
+    actor_user_id: UUID,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    """Dispatch failure does not undo the committed delivery retry."""
+
+    configure_membership(service, OrganizationRole.ADMIN)
+
+    endpoint = create_webhook_endpoint(
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+    )
+
+    delivery = create_webhook_delivery(uuid4())
+
+    async_mock(
+        service,
+        "endpoint_repository",
+        "get_by_id",
+    ).return_value = endpoint
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "get_for_manual_retry",
+    ).return_value = delivery
+
+    async_mock(
+        service,
+        "delivery_repository",
+        "update",
+    ).return_value = delivery
+
+    dispatcher_mock(service).side_effect = RuntimeError(
+        "Redis unavailable",
+    )
+
+    result = await service.retry_delivery(
+        actor_user_id=actor_user_id,
+        organization_id=organization_id,
+        webhook_id=webhook_id,
+        delivery_id=delivery.id,
+    )
+
+    assert result is delivery
+    assert delivery.status == "pending"
+    assert transaction.committed is True
+    assert transaction.rolled_back is False
+
+    dispatcher_mock(service).assert_awaited_once_with(delivery.id)

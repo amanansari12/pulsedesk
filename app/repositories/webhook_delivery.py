@@ -31,6 +31,43 @@ class WebhookDeliveryRepository:
 
         return result.scalar_one_or_none()
 
+    async def get_for_manual_retry(
+        self,
+        delivery_id: UUID,
+        endpoint_id: UUID,
+        organization_id: UUID,
+    ) -> WebhookDelivery | None:
+        """
+        Retrieve and lock a delivery before manually re-queuing it.
+
+        The delivery must belong to the specified webhook endpoint
+        and organization.
+
+        A row-level lock prevents concurrent retry requests from
+        modifying the same delivery simultaneously.
+
+        Args:
+            delivery_id: UUID of the delivery to retry.
+            endpoint_id: UUID of its webhook endpoint.
+            organization_id: UUID of the owning organization.
+
+        Returns:
+            The locked delivery if it belongs to the requested
+            endpoint and organization, otherwise None.
+        """
+
+        result = await self.session.execute(
+            select(WebhookDelivery)
+            .where(
+                WebhookDelivery.id == delivery_id,
+                WebhookDelivery.webhook_endpoint_id == endpoint_id,
+                WebhookDelivery.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+
+        return result.scalar_one_or_none()
+
     async def get_for_update(
         self,
         delivery_id: UUID,
