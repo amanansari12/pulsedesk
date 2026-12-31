@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.tag import Tag
@@ -227,3 +227,40 @@ class TicketRepository:
         tickets = list(result.scalars().all())
 
         return tickets, total
+
+    async def get_overdue_for_sla_check(
+        self,
+        current_time: datetime,
+    ) -> list[Ticket]:
+        """Retrieve active tickets with at least one overdue SLA deadline."""
+
+        result = await self.session.execute(
+            select(Ticket)
+            .where(
+                # Ignore tickets that have been soft-deleted.
+                Ticket.deleted_at.is_(None),
+                # Resolved and closed tickets no longer need SLA checks.
+                Ticket.status.notin_(
+                    [
+                        TicketStatus.RESOLVED,
+                        TicketStatus.CLOSED,
+                    ]
+                ),
+                # A ticket is overdue if either SLA deadline has passed.
+                or_(
+                    # First response is overdue and no response exists.
+                    (
+                        Ticket.first_response_at.is_(None)
+                        & (Ticket.first_response_due_at < current_time)
+                    ),
+                    # Resolution deadline has passed.
+                    Ticket.resolution_due_at < current_time,
+                ),
+            )
+            .order_by(
+                Ticket.created_at.asc(),
+                Ticket.id.asc(),
+            )
+        )
+
+        return list(result.scalars().all())

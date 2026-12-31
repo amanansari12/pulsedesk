@@ -214,3 +214,65 @@ async def test_create_adds_and_flushes_breach(
 
     # VERIFY THE REPOSITORY DOES NOT COMMIT THE TRANSACTION.
     mock_session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_if_not_exists_creates_breach(
+    repository: SLABreachRepository,
+    mock_session: MagicMock,
+    sla_breach: SLABreach,
+) -> None:
+    """Test inserting a new SLA breach."""
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = sla_breach
+    mock_session.execute.return_value = mock_result
+
+    result = await repository.create_if_not_exists(sla_breach)
+
+    assert result == sla_breach
+    mock_session.execute.assert_awaited_once()
+    mock_session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_if_not_exists_returns_none_for_duplicate(
+    repository: SLABreachRepository,
+    mock_session: MagicMock,
+    sla_breach: SLABreach,
+) -> None:
+    """Test that an existing SLA breach is not inserted again."""
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    result = await repository.create_if_not_exists(sla_breach)
+
+    assert result is None
+    mock_session.execute.assert_awaited_once()
+    mock_session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_if_not_exists_uses_conflict_constraint(
+    repository: SLABreachRepository,
+    mock_session: MagicMock,
+    sla_breach: SLABreach,
+) -> None:
+    """Test that breach insertion uses the unique constraint."""
+
+    from sqlalchemy.dialects import postgresql
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = sla_breach
+    mock_session.execute.return_value = mock_result
+
+    await repository.create_if_not_exists(sla_breach)
+
+    statement = mock_session.execute.await_args.args[0]
+    compiled = str(statement.compile(dialect=postgresql.dialect()))
+
+    assert "ON CONFLICT ON CONSTRAINT uq_sla_breach_ticket_type" in compiled
+    assert "DO NOTHING" in compiled
+    assert "RETURNING" in compiled

@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.sla_breach import SLABreach
@@ -78,3 +79,28 @@ class SLABreachRepository:
         await self.session.refresh(breach)
 
         return breach
+
+    async def create_if_not_exists(
+        self,
+        breach: SLABreach,
+    ) -> SLABreach | None:
+        """Create an SLA breach only if it has not already been recorded."""
+
+        statement = (
+            insert(SLABreach)
+            .values(
+                id=breach.id,
+                organization_id=breach.organization_id,
+                ticket_id=breach.ticket_id,
+                breach_type=breach.breach_type,
+                breached_at=breach.breached_at,
+            )
+            .on_conflict_do_nothing(
+                constraint="uq_sla_breach_ticket_type",
+            )
+            .returning(SLABreach)
+        )
+
+        result = await self.session.execute(statement)
+
+        return result.scalar_one_or_none()

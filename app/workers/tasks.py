@@ -20,13 +20,25 @@ from uuid import UUID
 
 import httpx
 
-from app.db.models import WebhookDelivery, WebhookDeliveryAttempt, WebhookEndpoint
+from app.db.models import (
+    Ticket,
+    WebhookDelivery,
+    WebhookDeliveryAttempt,
+    WebhookEndpoint,
+)
+from app.db.models.sla_breach import SLABreach
+from app.db.models.ticket import Ticket
+from app.db.models.ticket_event import TicketEvent
 from app.db.session import async_session_factory
+from app.repositories.sla_breach import SLABreachRepository
+from app.repositories.ticket import TicketRepository
+from app.repositories.ticket_event import TicketEventRepository
 from app.repositories.webhook_delivery import WebhookDeliveryRepository
 from app.repositories.webhook_delivery_attempt import WebhookDeliveryAttemptRepository
 from app.repositories.webhook_endpoint import WebhookEndpointRepository
 from app.services.webhook import WebhookService
 from app.workers.broker import broker
+from app.workers.dispatcher import TaskiqJobDispatcher
 
 # One initial attempt plus five retries.
 MAX_WEBHOOK_ATTEMPTS = 6
@@ -482,4 +494,148 @@ async def sweep_stuck_deliveries() -> None:
             logger.exception(
                 "Failed to enqueue webhook delivery.",
                 extra={"delivery_id": delivery_id},
+            )
+
+
+# =========================================================================
+# SCHEDULER FOR - SLA Breaches
+# =========================================================================
+
+
+def _get_sla_breach_types(
+    ticket: Ticket,
+    current_time: datetime,
+) -> list[str]:
+    """Identify all SLA deadlines that a ticket has exceeded."""
+
+    breach_types: list[str] = []
+
+    # First-response SLA is breached only if no response was recorded.
+    if (
+        ticket.first_response_at is None
+        and ticket.first_response_due_at is not None
+        and ticket.first_response_due_at < current_time
+    ):
+        breach_types.append("first_response")
+
+    # Resolution SLA is checked independently of first response.
+    if ticket.resolution_due_at is not None and ticket.resolution_due_at < current_time:
+        breach_types.append("resolution")
+
+    return breach_types
+
+
+@broker.task(
+    schedule=[
+        {
+            "cron": "*/5 * * * *",
+            "schedule_id": "check-sla-breaches-every-five-minutes",
+        }
+    ],
+)
+async def check_sla_breaches() -> None:
+    """Find overdue tickets and record each SLA breach once."""
+
+    current_time = datetime.now(UTC)
+
+    delivery_jobs: list[tuple[UUID, UUID]] = []
+
+    async with async_session_factory() as session, session.begin():
+        # Initialize repositories using the current database session.
+        ticket_repository = TicketRepository(session)
+        sla_breach_repository = SLABreachRepository(session)
+        ticket_event_repository = TicketEventRepository(session)
+        webhook_endpoint_repository = WebhookEndpointRepository(session)
+        webhook_delivery_repository = WebhookDeliveryRepository(session)
+
+        # Find tickets with at least one overdue SLA deadline.
+        overdue_tickets = await ticket_repository.get_overdue_for_sla_check(
+            current_time=current_time,
+        )
+
+        for ticket in overdue_tickets:
+            # A ticket can have both first-response and resolution breaches.
+            breach_types = _get_sla_breach_types(
+                ticket=ticket,
+                current_time=current_time,
+            )
+
+            for breach_type in breach_types:
+                # Attempt to insert the breach atomically.
+                breach = SLABreach(
+                    organization_id=ticket.organization_id,
+                    ticket_id=ticket.id,
+                    breach_type=breach_type,
+                    breached_at=current_time,
+                )
+
+                created_breach = await sla_breach_repository.create_if_not_exists(
+                    breach
+                )
+
+                # Another execution may have already recorded this breach.
+                if created_breach is None:
+                    continue
+
+                # Record a system-generated ticket event.
+                event_type = "ticket.sla_breached"
+
+                event_data: dict[str, object] = {
+                    "breach_type": breach_type,
+                    "breached_at": current_time.isoformat(),
+                }
+
+                ticket_event = TicketEvent(
+                    organization_id=ticket.organization_id,
+                    ticket_id=ticket.id,
+                    actor_id=None,
+                    event_type=event_type,
+                    event_metadata=event_data,
+                )
+
+                ticket_event = await ticket_event_repository.create(ticket_event)
+
+                # Find active webhook endpoints subscribed to this event.
+                endpoints = await webhook_endpoint_repository.get_active_by_event(
+                    organization_id=ticket.organization_id,
+                    event_type=event_type,
+                )
+
+                # Create one delivery for every matching endpoint.
+                payload: dict[str, object] = {
+                    "id": str(ticket_event.id),
+                    "event": event_type,
+                    "timestamp": ticket_event.created_at.isoformat(),
+                    "organization_id": str(ticket.organization_id),
+                    "ticket_id": str(ticket.id),
+                    "data": event_data,
+                }
+
+                for endpoint in endpoints:
+                    delivery = WebhookDelivery(
+                        organization_id=ticket.organization_id,
+                        webhook_endpoint_id=endpoint.id,
+                        ticket_event_id=ticket_event.id,
+                        payload=payload,
+                        status="pending",
+                    )
+
+                    delivery = await webhook_delivery_repository.create(delivery)
+
+                    # Save IDs for dispatch after the transaction commits.
+                    delivery_jobs.append((delivery.id, ticket.id))
+
+    # The transaction has committed. Dispatch webhook jobs now.
+    dispatcher = TaskiqJobDispatcher()
+
+    for delivery_id, ticket_id in delivery_jobs:
+        try:
+            await dispatcher.enqueue_webhook_delivery(delivery_id)
+
+        except Exception:
+            logger.exception(
+                "Failed to enqueue SLA breach webhook delivery %s for ticket %s. "
+                "The delivery will be recovered by the webhook sweeper.",
+                delivery_id,
+                ticket_id,
             )

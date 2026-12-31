@@ -461,3 +461,96 @@ async def test_get_all_filters_by_created_by(
 
         assert "created_by" in str(compiled)
         assert customer_id in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_get_overdue_for_sla_check_returns_overdue_tickets(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test retrieving tickets with overdue SLA deadlines."""
+
+    # TEST THAT OVERDUE TICKETS ARE RETURNED.
+
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [ticket]
+    mock_session.execute.return_value = result
+
+    repository = TicketRepository(mock_session)
+
+    current_time = datetime.now(UTC)
+
+    overdue_tickets = await repository.get_overdue_for_sla_check(
+        current_time=current_time,
+    )
+
+    assert overdue_tickets == [ticket]
+    mock_session.execute.assert_awaited_once()
+
+    # Verify that the query uses the supplied current time.
+    statement = mock_session.execute.await_args.args[0]
+    compiled = statement.compile()
+
+    assert current_time in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_get_overdue_for_sla_check_returns_empty_list(
+    mock_session: MagicMock,
+) -> None:
+    """Test that an empty list is returned when no tickets are overdue."""
+
+    # TEST THAT NO TICKETS ARE RETURNED WHEN NONE MATCH THE SLA CONDITIONS.
+
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    mock_session.execute.return_value = result
+
+    repository = TicketRepository(mock_session)
+
+    overdue_tickets = await repository.get_overdue_for_sla_check(
+        current_time=datetime.now(UTC),
+    )
+
+    assert overdue_tickets == []
+    mock_session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_overdue_for_sla_check_applies_correct_conditions(
+    mock_session: MagicMock,
+) -> None:
+    """Test that the SLA query includes all required filtering conditions."""
+
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    mock_session.execute.return_value = result
+
+    repository = TicketRepository(mock_session)
+
+    current_time = datetime.now(UTC)
+
+    await repository.get_overdue_for_sla_check(
+        current_time=current_time,
+    )
+
+    statement = mock_session.execute.await_args.args[0]
+    compiled = statement.compile()
+
+    sql = str(compiled)
+
+    # The query must exclude soft-deleted tickets.
+    assert "deleted_at IS NULL" in sql
+
+    # The query must exclude resolved and closed tickets.
+    assert "status NOT IN" in sql
+
+    # The query must check first-response completion.
+    assert "first_response_at IS NULL" in sql
+
+    # The query must check both SLA deadlines.
+    assert "first_response_due_at" in sql
+    assert "resolution_due_at" in sql
+
+    # The supplied current time must be used in the query.
+    assert current_time in compiled.params.values()

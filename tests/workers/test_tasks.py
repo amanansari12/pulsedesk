@@ -1,6 +1,6 @@
 """Async unit tests for webhook background tasks."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -834,3 +834,394 @@ async def test_sweeper_continues_when_one_enqueue_fails(
 
     # All three deliveries should have been attempted.
     assert enqueue_mock.await_count == 3
+
+
+@pytest.mark.parametrize(
+    ("first_response_at", "first_response_due_at", "resolution_due_at", "expected"),
+    [
+        # Both deadlines are overdue.
+        (
+            None,
+            datetime(2026, 12, 30, tzinfo=UTC),
+            datetime(2026, 12, 30, tzinfo=UTC),
+            ["first_response", "resolution"],
+        ),
+        # Only first response is overdue.
+        (
+            None,
+            datetime(2026, 12, 30, tzinfo=UTC),
+            datetime(2027, 1, 2, tzinfo=UTC),
+            ["first_response"],
+        ),
+        # Only resolution is overdue.
+        (
+            None,
+            datetime(2027, 1, 2, tzinfo=UTC),
+            datetime(2026, 12, 30, tzinfo=UTC),
+            ["resolution"],
+        ),
+        # First response was already recorded.
+        (
+            datetime(2026, 12, 30, tzinfo=UTC),
+            datetime(2026, 12, 30, tzinfo=UTC),
+            datetime(2027, 1, 2, tzinfo=UTC),
+            [],
+        ),
+        # Neither deadline is overdue.
+        (None, datetime(2027, 1, 2, tzinfo=UTC), datetime(2027, 1, 2, tzinfo=UTC), []),
+    ],
+)
+def test_get_sla_breach_types(
+    first_response_at: datetime | None,
+    first_response_due_at: datetime,
+    resolution_due_at: datetime,
+    expected: list[str],
+) -> None:
+    """Identify overdue SLA types independently."""
+
+    ticket = MagicMock()
+    ticket.first_response_at = first_response_at
+    ticket.first_response_due_at = first_response_due_at
+    ticket.resolution_due_at = resolution_due_at
+
+    current_time = datetime(2026, 12, 31, tzinfo=UTC)
+
+    result = tasks._get_sla_breach_types(ticket, current_time)
+
+    assert result == expected
+
+
+# =========================================================================
+# SLA Breach test
+# =========================================================================
+
+
+@pytest.fixture
+def sla_worker_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> SimpleNamespace:
+    """Create an SLA breach worker with mocked database dependencies."""
+
+    organization_id = uuid4()
+    ticket_id = uuid4()
+    event_id = uuid4()
+
+    current_time = datetime.now(UTC)
+
+    ticket = SimpleNamespace(
+        id=ticket_id,
+        organization_id=organization_id,
+        first_response_at=None,
+        first_response_due_at=current_time - timedelta(minutes=10),
+        resolution_due_at=None,
+    )
+
+    ticket_event = SimpleNamespace(
+        id=event_id,
+        created_at=current_time,
+    )
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+
+    transaction = FakeTransaction()
+    session.begin.return_value = transaction
+
+    ticket_repository = MagicMock()
+    ticket_repository.get_overdue_for_sla_check = AsyncMock(
+        return_value=[ticket],
+    )
+
+    sla_breach_repository = MagicMock()
+    sla_breach_repository.create_if_not_exists = AsyncMock(
+        side_effect=lambda breach: breach,
+    )
+
+    ticket_event_repository = MagicMock()
+    ticket_event_repository.create = AsyncMock(
+        return_value=ticket_event,
+    )
+
+    webhook_endpoint_repository = MagicMock()
+    webhook_endpoint_repository.get_active_by_event = AsyncMock(
+        return_value=[],
+    )
+
+    webhook_delivery_repository = MagicMock()
+    webhook_delivery_repository.create = AsyncMock()
+
+    dispatcher = MagicMock()
+    dispatcher.enqueue_webhook_delivery = AsyncMock()
+
+    monkeypatch.setattr(
+        tasks,
+        "async_session_factory",
+        lambda: session,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "TicketRepository",
+        lambda session: ticket_repository,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "SLABreachRepository",
+        lambda session: sla_breach_repository,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "TicketEventRepository",
+        lambda session: ticket_event_repository,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "WebhookEndpointRepository",
+        lambda session: webhook_endpoint_repository,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "WebhookDeliveryRepository",
+        lambda session: webhook_delivery_repository,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "TaskiqJobDispatcher",
+        lambda: dispatcher,
+    )
+
+    return SimpleNamespace(
+        ticket=ticket,
+        ticket_event=ticket_event,
+        session=session,
+        transaction=transaction,
+        ticket_repository=ticket_repository,
+        sla_breach_repository=sla_breach_repository,
+        ticket_event_repository=ticket_event_repository,
+        webhook_endpoint_repository=webhook_endpoint_repository,
+        webhook_delivery_repository=webhook_delivery_repository,
+        dispatcher=dispatcher,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sla_breach_is_recorded_without_webhook_endpoint(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """An SLA breach is recorded even when no webhook endpoint exists."""
+
+    context = sla_worker_context
+
+    await tasks.check_sla_breaches()
+
+    # The overdue ticket should be retrieved.
+    context.ticket_repository.get_overdue_for_sla_check.assert_awaited_once()
+
+    # The SLA breach should be recorded.
+    context.sla_breach_repository.create_if_not_exists.assert_awaited_once()
+
+    # The ticket event should still be created.
+    context.ticket_event_repository.create.assert_awaited_once()
+
+    # The worker should check for subscribed webhook endpoints.
+    context.webhook_endpoint_repository.get_active_by_event.assert_awaited_once_with(
+        organization_id=context.ticket.organization_id,
+        event_type="ticket.sla_breached",
+    )
+
+    # No endpoint means no webhook delivery.
+    context.webhook_delivery_repository.create.assert_not_awaited()
+
+    # Consequently, no webhook job should be dispatched.
+    context.dispatcher.enqueue_webhook_delivery.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sla_worker_skips_existing_breach(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """An existing SLA breach does not create duplicate events or deliveries."""
+
+    context = sla_worker_context
+
+    context.sla_breach_repository.create_if_not_exists.side_effect = None
+    context.sla_breach_repository.create_if_not_exists.return_value = None
+
+    await tasks.check_sla_breaches()
+
+    context.sla_breach_repository.create_if_not_exists.assert_awaited_once()
+
+    # Existing breach means no new event should be created.
+    context.ticket_event_repository.create.assert_not_awaited()
+
+    # No event means no webhook lookup or delivery.
+    context.webhook_endpoint_repository.get_active_by_event.assert_not_awaited()
+    context.webhook_delivery_repository.create.assert_not_awaited()
+
+    # No delivery means no job should be dispatched.
+    context.dispatcher.enqueue_webhook_delivery.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sla_worker_dispatches_webhook_after_commit(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """Webhook delivery jobs are dispatched after the transaction commits."""
+
+    context = sla_worker_context
+
+    endpoint = SimpleNamespace(
+        id=uuid4(),
+        organization_id=context.ticket.organization_id,
+    )
+
+    delivery = SimpleNamespace(id=uuid4())
+
+    context.webhook_endpoint_repository.get_active_by_event.return_value = [
+        endpoint,
+    ]
+
+    async def create_delivery(webhook_delivery: Any) -> SimpleNamespace:
+        return delivery
+
+    context.webhook_delivery_repository.create.side_effect = create_delivery
+
+    async def enqueue_delivery(delivery_id: Any) -> None:
+        assert context.transaction.active is False
+
+    context.dispatcher.enqueue_webhook_delivery.side_effect = enqueue_delivery
+
+    await tasks.check_sla_breaches()
+
+    context.webhook_delivery_repository.create.assert_awaited_once()
+
+    context.dispatcher.enqueue_webhook_delivery.assert_awaited_once_with(
+        delivery.id,
+    )
+
+    assert context.transaction.active is False
+
+
+@pytest.mark.asyncio
+async def test_sla_worker_dispatches_to_all_webhook_endpoints(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """A breach creates and dispatches deliveries for all active endpoints."""
+
+    context = sla_worker_context
+
+    endpoint_one = SimpleNamespace(
+        id=uuid4(),
+        organization_id=context.ticket.organization_id,
+    )
+    endpoint_two = SimpleNamespace(
+        id=uuid4(),
+        organization_id=context.ticket.organization_id,
+    )
+
+    delivery_one = SimpleNamespace(id=uuid4())
+    delivery_two = SimpleNamespace(id=uuid4())
+
+    context.webhook_endpoint_repository.get_active_by_event.return_value = [
+        endpoint_one,
+        endpoint_two,
+    ]
+
+    context.webhook_delivery_repository.create.side_effect = [
+        delivery_one,
+        delivery_two,
+    ]
+
+    await tasks.check_sla_breaches()
+
+    # Both webhook deliveries should be created.
+    assert context.webhook_delivery_repository.create.await_count == 2
+
+    # Both delivery jobs should be dispatched.
+    assert context.dispatcher.enqueue_webhook_delivery.await_count == 2
+
+    context.dispatcher.enqueue_webhook_delivery.assert_any_await(
+        delivery_one.id,
+    )
+    context.dispatcher.enqueue_webhook_delivery.assert_any_await(
+        delivery_two.id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sla_worker_continues_when_webhook_enqueue_fails(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """One enqueue failure does not prevent other deliveries from being dispatched."""
+
+    context = sla_worker_context
+
+    endpoint_one = SimpleNamespace(
+        id=uuid4(),
+        organization_id=context.ticket.organization_id,
+    )
+    endpoint_two = SimpleNamespace(
+        id=uuid4(),
+        organization_id=context.ticket.organization_id,
+    )
+
+    delivery_one = SimpleNamespace(id=uuid4())
+    delivery_two = SimpleNamespace(id=uuid4())
+
+    context.webhook_endpoint_repository.get_active_by_event.return_value = [
+        endpoint_one,
+        endpoint_two,
+    ]
+
+    context.webhook_delivery_repository.create.side_effect = [
+        delivery_one,
+        delivery_two,
+    ]
+
+    context.dispatcher.enqueue_webhook_delivery.side_effect = [
+        None,
+        RuntimeError("Redis is unavailable."),
+    ]
+
+    await tasks.check_sla_breaches()
+
+    # Both delivery records must be created.
+    assert context.webhook_delivery_repository.create.await_count == 2
+
+    # Both enqueue attempts must happen despite the second failure.
+    assert context.dispatcher.enqueue_webhook_delivery.await_count == 2
+
+    context.dispatcher.enqueue_webhook_delivery.assert_any_await(
+        delivery_one.id,
+    )
+    context.dispatcher.enqueue_webhook_delivery.assert_any_await(
+        delivery_two.id,
+    )
+
+    # The database transaction must already be committed.
+    assert context.transaction.active is False
+
+
+@pytest.mark.asyncio
+async def test_sla_worker_records_both_breach_types(
+    sla_worker_context: SimpleNamespace,
+) -> None:
+    """Both overdue SLA deadlines create separate breach records and events."""
+
+    context = sla_worker_context
+
+    context.ticket.resolution_due_at = datetime.now(UTC) - timedelta(minutes=20)
+
+    await tasks.check_sla_breaches()
+
+    # Both SLA breach records should be created.
+    assert context.sla_breach_repository.create_if_not_exists.await_count == 2
+
+    breach_calls = context.sla_breach_repository.create_if_not_exists.await_args_list
+
+    breach_types = {call.args[0].breach_type for call in breach_calls}
+
+    assert breach_types == {"first_response", "resolution"}
+
+    # Each new breach creates its own ticket event.
+    assert context.ticket_event_repository.create.await_count == 2
