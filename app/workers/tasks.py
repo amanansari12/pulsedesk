@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import random
 import socket
 from datetime import UTC, datetime, timedelta
@@ -35,6 +36,8 @@ WEBHOOK_REQUEST_TIMEOUT = 10.0
 
 # Maximum delay between attempts, before applying jitter.
 MAX_RETRY_DELAY_SECONDS = 3600
+
+logger = logging.getLogger(__name__)
 
 
 def _generate_signature(
@@ -327,7 +330,7 @@ def _is_retryable_status(status_code: int) -> bool:
     return status_code in (408, 429) or status_code >= 500
 
 
-@broker.task
+@broker.task  # Registers the function as a Taskiq task, then then returns methods such as kiq
 async def send_webhook(delivery_id: str) -> None:
     """
     Process one webhook delivery.
@@ -343,8 +346,12 @@ async def send_webhook(delivery_id: str) -> None:
 
     async with async_session_factory() as session, session.begin():
         # Create repositories using the current database session.
+
+        # Finds and updates deliveries
         delivery_repository = WebhookDeliveryRepository(session)
+        # Finds webhook endpoints
         endpoint_repository = WebhookEndpointRepository(session)
+        # Saves attempt history
         attempt_repository = WebhookDeliveryAttemptRepository(session)
 
         # Retrieve and lock the delivery.
@@ -428,3 +435,51 @@ async def send_webhook(delivery_id: str) -> None:
                 delivery.next_attempt_at = datetime.now(UTC) + _calculate_retry_delay(
                     delivery.attempt_count
                 )
+
+
+@broker.task(
+    schedule=[
+        {
+            "cron": "*/2 * * * *",
+            "schedule_id": "sweep-stuck-webhook-deliveries",
+        }
+    ],
+)
+async def sweep_stuck_deliveries() -> None:
+    """
+    Re-enqueue webhook deliveries that are due but have not progressed.
+
+    The sweeper checks PostgreSQL for pending or retrying deliveries
+    that are at least two minutes overdue.
+
+    It then enqueues each delivery using the existing send_webhook task.
+    """
+
+    # Consider deliveries that are at least two minutes overdue.
+    cutoff = datetime.now(UTC) - timedelta(minutes=2)
+
+    # Read eligible deliveries from PostgreSQL.
+    async with async_session_factory() as session, session.begin():
+        delivery_repository = WebhookDeliveryRepository(session)
+
+        deliveries = await delivery_repository.get_due_for_sweeper(
+            cutoff=cutoff,
+            limit=100,
+        )
+
+        # Extract IDs while the database session is still available.
+        # We only need IDs to enqueue the jobs.
+        delivery_ids = [str(delivery.id) for delivery in deliveries]
+
+    # The database session and transaction are now closed.
+    # Enqueue each delivery separately through the existing worker task.
+    for delivery_id in delivery_ids:
+        try:
+            await send_webhook.kiq(delivery_id=delivery_id)
+
+        except Exception:
+            # One enqueue failure should not stop the remaining deliveries.
+            logger.exception(
+                "Failed to enqueue webhook delivery.",
+                extra={"delivery_id": delivery_id},
+            )

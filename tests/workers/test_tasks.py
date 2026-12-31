@@ -700,3 +700,137 @@ async def test_send_webhook_records_attempt_inside_transaction(
 
     context.attempt_repository.create.assert_awaited_once()
     assert context.transaction.active is False
+
+
+# ======================================================================
+# WEBHOOK DELIVERY SWEEPER
+# ======================================================================
+
+
+@pytest.mark.asyncio
+async def test_sweeper_does_nothing_when_no_deliveries_are_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweeper does not enqueue jobs when no deliveries are due."""
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value = FakeTransaction()
+
+    delivery_repository = MagicMock()
+    delivery_repository.get_due_for_sweeper = AsyncMock(return_value=[])
+
+    monkeypatch.setattr(
+        tasks,
+        "async_session_factory",
+        lambda: session,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "WebhookDeliveryRepository",
+        lambda session: delivery_repository,
+    )
+
+    enqueue_mock = AsyncMock()
+    monkeypatch.setattr(tasks.send_webhook, "kiq", enqueue_mock)
+
+    await tasks.sweep_stuck_deliveries()
+
+    delivery_repository.get_due_for_sweeper.assert_awaited_once()
+    enqueue_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sweeper_enqueues_all_due_deliveries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweeper enqueues every delivery returned by the repository."""
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value = FakeTransaction()
+
+    delivery_one = SimpleNamespace(id=uuid4())
+    delivery_two = SimpleNamespace(id=uuid4())
+
+    delivery_repository = MagicMock()
+    delivery_repository.get_due_for_sweeper = AsyncMock(
+        return_value=[delivery_one, delivery_two],
+    )
+
+    monkeypatch.setattr(
+        tasks,
+        "async_session_factory",
+        lambda: session,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "WebhookDeliveryRepository",
+        lambda session: delivery_repository,
+    )
+
+    enqueue_mock = AsyncMock()
+    monkeypatch.setattr(tasks.send_webhook, "kiq", enqueue_mock)
+
+    await tasks.sweep_stuck_deliveries()
+
+    assert enqueue_mock.await_count == 2
+
+    enqueue_mock.assert_any_await(
+        delivery_id=str(delivery_one.id),
+    )
+    enqueue_mock.assert_any_await(
+        delivery_id=str(delivery_two.id),
+    )
+
+
+@pytest.mark.asyncio
+async def test_sweeper_continues_when_one_enqueue_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One failed enqueue does not prevent other deliveries from being queued."""
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value = FakeTransaction()
+
+    delivery_one = SimpleNamespace(id=uuid4())
+    delivery_two = SimpleNamespace(id=uuid4())
+    delivery_three = SimpleNamespace(id=uuid4())
+
+    delivery_repository = MagicMock()
+    delivery_repository.get_due_for_sweeper = AsyncMock(
+        return_value=[
+            delivery_one,
+            delivery_two,
+            delivery_three,
+        ],
+    )
+
+    monkeypatch.setattr(
+        tasks,
+        "async_session_factory",
+        lambda: session,
+    )
+    monkeypatch.setattr(
+        tasks,
+        "WebhookDeliveryRepository",
+        lambda session: delivery_repository,
+    )
+
+    enqueue_mock = AsyncMock(
+        side_effect=[
+            None,
+            RuntimeError("Redis is unavailable."),
+            None,
+        ],
+    )
+    monkeypatch.setattr(tasks.send_webhook, "kiq", enqueue_mock)
+
+    await tasks.sweep_stuck_deliveries()
+
+    # All three deliveries should have been attempted.
+    assert enqueue_mock.await_count == 3
