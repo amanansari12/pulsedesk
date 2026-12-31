@@ -728,6 +728,7 @@ async def test_get_tickets_scopes_customer_results_to_actor(
         created_from=None,
         created_to=None,
         tag=None,
+        search=None,
         page=1,
         limit=20,
     )
@@ -764,6 +765,7 @@ async def test_get_tickets_forwards_all_filters_and_pagination(
         make_membership(OrganizationRole.AGENT)
     )
     service.ticket_repository.get_all.return_value = ([], 0)
+    search_term = "payment issue"
 
     await service.get_tickets(
         actor_user_id=actor_id,
@@ -774,6 +776,7 @@ async def test_get_tickets_forwards_all_filters_and_pagination(
         created_from=created_from,
         created_to=created_to,
         tag="billing",
+        search=search_term,
         page=3,
         limit=50,
     )
@@ -787,8 +790,56 @@ async def test_get_tickets_forwards_all_filters_and_pagination(
         created_from=created_from,
         created_to=created_to,
         tag="billing",
+        search=search_term,
         page=3,
         limit=50,
+    )
+
+
+async def test_get_tickets_scopes_customer_search_to_actor(
+    ticket_service: Any,
+) -> None:
+    """Test that customer searches cannot expose another customer's tickets."""
+
+    service, _, _ = ticket_service
+
+    customer_id = uuid4()
+    organization_id = uuid4()
+    search_term = "payment issue"
+
+    tickets = [
+        make_ticket(
+            organization_id=organization_id,
+            created_by=customer_id,
+        )
+    ]
+
+    service.membership_repository.get_by_user_and_organization.return_value = (
+        make_membership(OrganizationRole.CUSTOMER)
+    )
+
+    service.ticket_repository.get_all.return_value = (tickets, 1)
+
+    result = await service.get_tickets(
+        actor_user_id=customer_id,
+        organization_id=organization_id,
+        search=search_term,
+    )
+
+    assert result == (tickets, 1)
+
+    service.ticket_repository.get_all.assert_awaited_once_with(
+        organization_id=organization_id,
+        created_by=customer_id,
+        status=None,
+        priority=None,
+        assigned_to=None,
+        created_from=None,
+        created_to=None,
+        tag=None,
+        search=search_term,
+        page=1,
+        limit=20,
     )
 
 

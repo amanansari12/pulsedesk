@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Computed,
     DateTime,
     Enum,
     ForeignKey,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -75,6 +77,11 @@ class Ticket(Base):
             "organization_id",
             "assigned_to",
         ),
+        Index(
+            "ix_tickets_search_vector",
+            "search_vector",
+            postgresql_using="gin",
+        ),
     )
 
     # Unique identifier for each ticket.
@@ -114,6 +121,27 @@ class Ticket(Base):
     # Detailed description of the support issue.
     description: Mapped[str] = mapped_column(
         Text,
+        nullable=False,
+    )
+
+    # Precomputed search representation of the ticket title and description.
+    # PostgreSQL automatically updates this column when either field changes.
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            """
+            setweight(
+                to_tsvector('english'::regconfig, coalesce(title, '')),
+                'A'
+            )
+            ||
+            setweight(
+                to_tsvector('english'::regconfig, coalesce(description, '')),
+                'B'
+            )
+            """,
+            persisted=True,
+        ),
         nullable=False,
     )
 

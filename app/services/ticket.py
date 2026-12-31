@@ -349,6 +349,7 @@ class TicketService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
         tag: str | None = None,
+        search: str | None = None,
         page: int = 1,
         limit: int = 20,
     ) -> tuple[list[Ticket], int]:
@@ -374,6 +375,7 @@ class TicketService:
             created_from=created_from,
             created_to=created_to,
             tag=tag,
+            search=search,
             page=page,
             limit=limit,
         )

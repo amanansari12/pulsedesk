@@ -7,6 +7,8 @@ from uuid import uuid4
 import pytest
 
 from app.db.models.ticket import Ticket, TicketPriority, TicketStatus
+
+# from app.db.models.ticket_comment import TicketComment
 from app.repositories.ticket import TicketRepository
 
 
@@ -423,6 +425,51 @@ async def test_count_all_filters_by_created_by(
 
 
 @pytest.mark.asyncio
+async def test_count_all_filters_by_search(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test that ticket counts respect the full-text search query."""
+
+    result = MagicMock()
+    result.scalar_one.return_value = 2
+    mock_session.execute.return_value = result
+
+    repository = TicketRepository(mock_session)
+
+    search_term = "payment issue"
+
+    total = await repository.count_all(
+        organization_id=ticket.organization_id,
+        search=search_term,
+    )
+
+    assert total == 2
+    mock_session.execute.assert_awaited_once()
+
+    statement = mock_session.execute.await_args.args[0]
+    compiled = statement.compile()
+    sql = str(compiled)
+
+    # Verify PostgreSQL full-text search is being used.
+    assert "websearch_to_tsquery" in sql
+    assert "english" in compiled.params.values()
+
+    # Verify ticket title and description search vector.
+    assert "tickets.search_vector" in sql
+
+    # Verify comments are included through an EXISTS subquery.
+    assert "EXISTS" in sql
+    assert "ticket_comments.search_vector" in sql
+
+    # Verify the search term is passed as a bound parameter.
+    assert search_term in compiled.params.values()
+
+    # Verify organization scoping is retained.
+    assert ticket.organization_id in compiled.params.values()
+
+
+@pytest.mark.asyncio
 async def test_get_all_filters_by_created_by(
     mock_session: MagicMock,
     ticket: MagicMock,
@@ -461,6 +508,56 @@ async def test_get_all_filters_by_created_by(
 
         assert "created_by" in str(compiled)
         assert customer_id in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_get_all_filters_by_search(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test that ticket listings respect the full-text search query."""
+
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 1
+
+    ticket_result = MagicMock()
+    ticket_result.scalars.return_value.all.return_value = [ticket]
+
+    mock_session.execute.side_effect = [
+        count_result,
+        ticket_result,
+    ]
+
+    repository = TicketRepository(mock_session)
+
+    search_term = "payment issue"
+
+    tickets, total = await repository.get_all(
+        organization_id=ticket.organization_id,
+        search=search_term,
+    )
+
+    assert tickets == [ticket]
+    assert total == 1
+    assert mock_session.execute.await_count == 2
+
+    # The first query counts matching tickets.
+    count_statement = mock_session.execute.await_args_list[0].args[0]
+
+    # The second query retrieves matching tickets.
+    ticket_statement = mock_session.execute.await_args_list[1].args[0]
+
+    for statement in (count_statement, ticket_statement):
+        compiled = statement.compile()
+        sql = str(compiled)
+
+        assert "websearch_to_tsquery" in sql
+        assert "tickets.search_vector" in sql
+        assert "ticket_comments.search_vector" in sql
+        assert "EXISTS" in sql
+
+        assert search_term in compiled.params.values()
+        assert ticket.organization_id in compiled.params.values()
 
 
 @pytest.mark.asyncio
@@ -554,3 +651,50 @@ async def test_get_overdue_for_sla_check_applies_correct_conditions(
 
     # The supplied current time must be used in the query.
     assert current_time in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_get_all_preserves_created_by_filter_when_searching(
+    mock_session: MagicMock,
+    ticket: MagicMock,
+) -> None:
+    """Test that full-text search preserves customer ticket visibility."""
+
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 1
+
+    ticket_result = MagicMock()
+    ticket_result.scalars.return_value.all.return_value = [ticket]
+
+    mock_session.execute.side_effect = [
+        count_result,
+        ticket_result,
+    ]
+
+    repository = TicketRepository(mock_session)
+
+    customer_id = uuid4()
+
+    tickets, total = await repository.get_all(
+        organization_id=ticket.organization_id,
+        created_by=customer_id,
+        search="payment issue",
+    )
+
+    assert tickets == [ticket]
+    assert total == 1
+
+    assert mock_session.execute.await_count == 2
+
+    for call in mock_session.execute.await_args_list:
+        statement = call.args[0]
+        compiled = statement.compile()
+        sql = str(compiled)
+
+        assert "created_by" in sql
+        assert "websearch_to_tsquery" in sql
+        assert "tickets.search_vector" in sql
+        assert "ticket_comments.search_vector" in sql
+
+        assert customer_id in compiled.params.values()
+        assert ticket.organization_id in compiled.params.values()

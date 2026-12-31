@@ -8,7 +8,17 @@ by customers and organization members.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, Text, Uuid, func
+from sqlalchemy import (
+    Computed,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Text,
+    Uuid,
+    func,
+)
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -24,6 +34,11 @@ class TicketComment(Base):
             ["organization_id", "ticket_id"],
             ["tickets.organization_id", "tickets.id"],
             name="fk_ticket_comment_ticket",
+        ),
+        Index(
+            "ix_ticket_comments_search_vector",
+            "search_vector",
+            postgresql_using="gin",
         ),
     )
 
@@ -52,6 +67,17 @@ class TicketComment(Base):
 
     body: Mapped[str] = mapped_column(
         Text,
+        nullable=False,
+    )
+
+    # Precomputed search representation of the comment body.
+    # PostgreSQL automatically updates it when the body changes.
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "to_tsvector('english'::regconfig, coalesce(body, ''))",
+            persisted=True,
+        ),
         nullable=False,
     )
 

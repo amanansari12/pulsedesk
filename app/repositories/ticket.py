@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.tag import Tag
 from app.db.models.ticket import Ticket, TicketPriority, TicketStatus
+from app.db.models.ticket_comment import TicketComment
 from app.db.models.ticket_tag import TicketTag
 
 
@@ -100,6 +101,7 @@ class TicketRepository:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
         tag: str | None = None,
+        search: str | None = None,
     ):
         """Build a ticket query with organization and optional filters."""
 
@@ -144,6 +146,32 @@ class TicketRepository:
 
             query = query.where(tag_exists)
 
+        if search is not None:
+            # Convert the user's search text into a PostgreSQL tsquery.
+            search_query = func.websearch_to_tsquery("english", search)
+
+            # Check whether the ticket title or description matches.
+            ticket_matches = Ticket.search_vector.op("@@")(search_query)
+
+            # Check whether at least one comment on this ticket matches.
+            comment_matches = exists(
+                select(1)
+                .select_from(TicketComment)
+                .where(
+                    TicketComment.ticket_id == Ticket.id,
+                    TicketComment.organization_id == Ticket.organization_id,
+                    TicketComment.search_vector.op("@@")(search_query),
+                )
+            )
+
+            # A ticket matches when its own content OR one of its comments matches.
+            query = query.where(
+                or_(
+                    ticket_matches,
+                    comment_matches,
+                )
+            )
+
         return query
 
     async def count_all(
@@ -157,6 +185,7 @@ class TicketRepository:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
         tag: str | None = None,
+        search: str | None = None,
     ) -> int:
         """Count tickets matching the provided filters."""
 
@@ -169,6 +198,7 @@ class TicketRepository:
             created_from=created_from,
             created_to=created_to,
             tag=tag,
+            search=search,
         )
 
         count_query = select(func.count()).select_from(query.subquery())
@@ -190,6 +220,7 @@ class TicketRepository:
         tag: str | None = None,
         page: int = 1,
         limit: int = 20,
+        search: str | None = None,
     ) -> tuple[list[Ticket], int]:
         """Retrieve filtered and paginated tickets for an organization."""
 
@@ -202,6 +233,7 @@ class TicketRepository:
             created_from=created_from,
             created_to=created_to,
             tag=tag,
+            search=search,
         )
 
         query = self._build_filtered_query(
@@ -213,6 +245,7 @@ class TicketRepository:
             created_from=created_from,
             created_to=created_to,
             tag=tag,
+            search=search,
         )
 
         offset = (page - 1) * limit
