@@ -1,6 +1,5 @@
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
