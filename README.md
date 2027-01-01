@@ -4,7 +4,7 @@ A production-style, multi-tenant customer support and ticket management REST API
 
 PulseDesk isolates every tenant at both the API layer (`/api/v1/organizations/{organization_id}/...`) and the database layer (via 8 composite foreign keys in PostgreSQL). It delivers event webhooks reliably using a transactional outbox, tracks SLA breaches on a schedule, and ships with unit tests, real PostgreSQL/Redis integration tests, and an 11-stage live end-to-end test suite.
 
-**[Watch the Demo Video](https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing)**
+<a href="https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing" target="_blank" rel="noopener noreferrer"><strong>Watch the Demo Video</strong></a>
 
 ---
 

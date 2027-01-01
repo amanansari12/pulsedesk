@@ -65,3 +65,9 @@ dist/
 docker-data/
 docker-volumes/
 
+# Local demo assets and agent/skill files
+
+/.agents/
+/demo/
+/skills-lock.json
+
