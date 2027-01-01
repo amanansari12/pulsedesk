@@ -40,7 +40,7 @@ flowchart TD
     Client["Client (Web / Mobile / API)"] -->|HTTP / REST| API["FastAPI API<br/>(Logging, CORS, JWT, RBAC, Rate Limit)"]
     API -->|asyncpg / SQLAlchemy| PG["PostgreSQL<br/>(Source of Truth + Outbox + FTS)"]
     API -->|DB 0| RedisCache["Redis DB 0<br/>(Cache + Rate Limits)"]
-    API -->|JobDispatcher .kiq()| RedisBroker["Redis DB 1<br/>(Taskiq Redis Streams, noeviction)"]
+    API -->|"JobDispatcher .kiq()"| RedisBroker["Redis DB 1<br/>(Taskiq Redis Streams, noeviction)"]
     Scheduler["Taskiq Scheduler<br/>(single instance)"] -->|Cron Enqueue| RedisBroker
     RedisBroker -->|Consume + Ack| Worker["Taskiq Worker<br/>(Webhooks, Sweeper, SLA Checks)"]
     Worker -->|Read / Write| PG
