@@ -10,11 +10,19 @@ from app.db.models import (
     Organization,
     OrganizationMember,
     OrganizationRole,
+    SLAPolicy,
+    TicketPriority,
 )
 from app.repositories.organization import OrganizationRepository
 from app.repositories.organization_member import OrganizationMemberRepository
+from app.repositories.sla_policy import SLAPolicyRepository
 from app.repositories.user import UserRepository
 from app.schemas.organization import OrganizationCreate
+
+DEFAULT_SLA_POLICIES: tuple[tuple[TicketPriority, int, int], ...] = (
+    (TicketPriority.HIGH, 30, 240),
+    (TicketPriority.NORMAL, 120, 1440),
+)
 
 
 class OrganizationService:
@@ -24,6 +32,7 @@ class OrganizationService:
         self.session = session
         self.organization_repository = OrganizationRepository(session)
         self.membership_repository = OrganizationMemberRepository(session)
+        self.sla_policy_repository = SLAPolicyRepository(session)
         self.user_repository = UserRepository(session)
 
     async def create_organization(
@@ -69,6 +78,20 @@ class OrganizationService:
                 )
 
                 await self.membership_repository.create(membership)
+
+                for (
+                    priority,
+                    first_response_minutes,
+                    resolution_minutes,
+                ) in DEFAULT_SLA_POLICIES:
+                    await self.sla_policy_repository.create(
+                        SLAPolicy(
+                            organization_id=organization.id,
+                            priority=priority,
+                            first_response_minutes=first_response_minutes,
+                            resolution_minutes=resolution_minutes,
+                        )
+                    )
 
             return organization
 

@@ -121,6 +121,9 @@ async def test_create_organization_successfully(
         patch(
             "app.services.organization.OrganizationMemberRepository",
         ) as membership_repository_class,
+        patch(
+            "app.services.organization.SLAPolicyRepository",
+        ) as sla_policy_repository_class,
     ):
         user_repository = user_repository_class.return_value
         user_repository.get_by_id = AsyncMock(
@@ -137,6 +140,9 @@ async def test_create_organization_successfully(
 
         membership_repository = membership_repository_class.return_value
         membership_repository.create = AsyncMock()
+
+        sla_policy_repository = sla_policy_repository_class.return_value
+        sla_policy_repository.create = AsyncMock()
 
         service = OrganizationService(mock_session)
 
@@ -172,6 +178,18 @@ async def test_create_organization_successfully(
     assert created_membership.organization_id == organization.id
     assert created_membership.user_id == user_id
     assert created_membership.role == OrganizationRole.ADMIN
+
+    assert sla_policy_repository.create.await_count == 2
+    created_policies = [
+        c.args[0] for c in sla_policy_repository.create.await_args_list
+    ]
+    assert [
+        (p.organization_id, p.priority.value, p.first_response_minutes, p.resolution_minutes)
+        for p in created_policies
+    ] == [
+        (organization.id, "high", 30, 240),
+        (organization.id, "normal", 120, 1440),
+    ]
 
     assert_transaction_committed(mock_session)
 
