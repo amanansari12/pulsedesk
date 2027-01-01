@@ -1,9 +1,28 @@
 """
 Shared dependencies used by API endpoints.
+
+Provides database sessions, Redis clients, and authentication
+dependencies for identifying and validating the current user.
 """
 
-from fastapi import Request
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import InvalidTokenError
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import decode_token
+from app.db.models import OrganizationMember, OrganizationRole, User
+from app.db.session import get_db_session
+from app.repositories.organization_member import OrganizationMemberRepository
+from app.repositories.user import UserRepository
+
+# ---------------------------------------------------------
+# Shared dependencies
+# ---------------------------------------------------------
 
 
 def get_redis_client(request: Request) -> Redis:
@@ -18,3 +37,230 @@ def get_redis_client(request: Request) -> Redis:
     """
 
     return request.app.state.redis
+
+
+# Reusable database session dependency.
+DatabaseSession = Annotated[
+    AsyncSession,
+    Depends(get_db_session),
+]
+
+
+# ---------------------------------------------------------
+# Authentication dependencies
+# ---------------------------------------------------------
+
+# Extracts the Bearer token from the Authorization header.
+# auto_error=False allows us to handle missing credentials ourselves.
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(bearer_scheme),
+    ],
+    session: DatabaseSession,
+) -> User:
+    """
+    Authenticate the request using its JWT access token.
+
+    Validates the token and retrieves the corresponding user
+    from the database.
+
+    Args:
+        credentials: Bearer credentials extracted from the request.
+        session: Asynchronous database session.
+
+    Returns:
+        User: Authenticated user.
+
+    Raises:
+        HTTPException: If credentials or the user are invalid.
+    """
+
+    # Step 1: Ensure that the request contains a Bearer token.
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication credentials were not provided.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        # Step 2: Decode and validate the JWT access token.
+        payload = decode_token(
+            credentials.credentials,
+            expected_type="access",
+        )
+
+        # Step 3: Extract the user's UUID from the token subject.
+        user_id = UUID(payload["sub"])
+
+    except (
+        InvalidTokenError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    # Step 4: Retrieve the user from PostgreSQL.
+    user_repository = UserRepository(session)
+    user = await user_repository.get_by_id(user_id)
+
+    # Step 5: Ensure that the user still exists.
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account not found.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return user
+
+
+async def get_current_active_user(
+    current_user: Annotated[
+        User,
+        Depends(get_current_user),
+    ],
+) -> User:
+    """
+    Ensure that the authenticated user has an active account.
+
+    Args:
+        current_user: User returned by get_current_user.
+
+    Returns:
+        User: Authenticated and active user.
+
+    Raises:
+        HTTPException: If the user account is inactive.
+    """
+
+    if not current_user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is inactive.",
+        )
+
+    return current_user
+
+
+async def get_current_organization_member(
+    organization_id: UUID,
+    current_user: Annotated[
+        User,
+        Depends(get_current_active_user),
+    ],
+    session: DatabaseSession,
+) -> OrganizationMember:
+    """
+    Retrieve the current user's membership in the requested organization.
+
+    This dependency ensures that an authenticated and active user belongs
+    to the organization specified in the request URL.
+
+    Args:
+        organization_id: UUID of the organization being accessed.
+        current_user: Authenticated and active user making the request.
+        session: Database session used to query organization membership.
+
+    Returns:
+        OrganizationMember: The current user's membership record,
+        including their role within the organization.
+
+    Raises:
+        HTTPException: 404 if the user is not a member of the organization.
+
+    Note:
+        Returning 404 instead of 403 prevents users from discovering
+        organizations they do not belong to.
+    """
+
+    # Initialize the repository to retrieve the user's organization membership.
+    membership_repository = OrganizationMemberRepository(session)
+
+    # Check whether the current user belongs to the requested organization.
+    membership = await membership_repository.get_by_user_and_organization(
+        user_id=current_user.id,
+        organization_id=organization_id,
+    )
+
+    # Return 404 if no membership exists to prevent exposing organization details.
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found.",
+        )
+
+    # Return the membership record for further authorization checks.
+    return membership
+
+
+def require_organization_roles(
+    *allowed_roles: OrganizationRole,
+):
+    """
+    Create a dependency that restricts access to specified organization roles.
+
+    This dependency factory allows endpoints to define which organization
+    roles are permitted to perform an operation.
+
+    Args:
+        *allowed_roles: One or more OrganizationRole values permitted
+            to access the protected endpoint.
+
+    Returns:
+        A FastAPI dependency that verifies the current user's organization
+        membership role and returns the membership record when authorized.
+
+    Raises:
+        HTTPException: 403 if the user's organization role is not permitted.
+
+    Example:
+        require_organization_roles(OrganizationRole.ADMIN)
+
+        require_organization_roles(
+            OrganizationRole.ADMIN,
+            OrganizationRole.AGENT,
+        )
+    """
+
+    async def role_checker(
+        membership: Annotated[
+            OrganizationMember,
+            Depends(get_current_organization_member),
+        ],
+    ) -> OrganizationMember:
+        """
+        Verify that the current user's organization role is permitted.
+
+        Args:
+            membership: Membership record resolved by the organization
+                membership dependency.
+
+        Returns:
+            OrganizationMember: The membership record if the role is allowed.
+
+        Raises:
+            HTTPException: 403 if the user's role is not in the allowed roles.
+        """
+
+        # Reject the request if the user's role is not among the permitted roles.
+        if membership.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient organization permissions.",
+            )
+
+        # Return the membership so the endpoint can access the user's role.
+        return membership
+
+    # Return the dependency for FastAPI to execute during request processing.
+    return role_checker

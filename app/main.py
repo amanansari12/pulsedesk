@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from app.api.exception_handlers import register_exception_handlers
+from app.api.v1.router import api_router
 from app.config import settings
 from app.workers.broker import broker
 
@@ -62,6 +63,7 @@ app = FastAPI(
 )
 
 register_exception_handlers(app)
+app.include_router(api_router)
 
 
 @app.get("/health")
