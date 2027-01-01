@@ -8,6 +8,7 @@ startup and shutdown operations.
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import sentry_sdk
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
@@ -24,6 +25,13 @@ from app.db.session import engine
 from app.workers.broker import broker
 
 configure_logging()
+
+if settings.sentry_dsn is not None and settings.sentry_dsn.get_secret_value().strip():
+    sentry_sdk.init(
+        dsn=settings.sentry_dsn.get_secret_value().strip(),
+        environment=settings.environment,
+        send_default_pii=False,
+    )
 
 
 @asynccontextmanager
@@ -44,11 +52,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         decode_responses=True,  # Redis responses containing strings are returned as Python strings instead of bytes.
     )
 
-    # Store the client so API dependencies can access it.
+    # Create a separate Redis client for broker readiness checks.
+    broker_redis_client = Redis.from_url(
+        settings.redis_broker_url,
+        decode_responses=True,
+    )
+
+    # Store the clients so API dependencies and readiness checks can access them.
     app.state.redis = redis_client
+    app.state.broker_redis = broker_redis_client
 
     try:
-        # Verify that Redis is reachable.
+        # Verify that cache Redis is reachable.
         await redis_client.ping()
 
         # Initialize the Taskiq broker.
@@ -60,7 +75,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         # Close the Taskiq broker connection.
         await broker.shutdown()
 
-        # Close the application Redis connection.
+        # Close the Redis connections.
+        await broker_redis_client.aclose()
         await redis_client.aclose()
 
 
@@ -114,7 +130,7 @@ async def readiness_check(request: Request):
     """
     Check whether the application is ready to handle requests.
 
-    Verifies that PostgreSQL and Redis are reachable.
+    Verifies that PostgreSQL, cache Redis, and broker Redis are reachable.
     """
 
     try:
@@ -122,9 +138,13 @@ async def readiness_check(request: Request):
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
 
-        # Check Redis connectivity.
+        # Check cache/rate-limit Redis connectivity.
         redis_client = request.app.state.redis
         await redis_client.ping()
+
+        # Check Taskiq broker Redis connectivity.
+        broker_redis_client = request.app.state.broker_redis
+        await broker_redis_client.ping()
 
     except (SQLAlchemyError, RedisError, OSError):
         raise HTTPException(
@@ -138,5 +158,6 @@ async def readiness_check(request: Request):
         "dependencies": {
             "database": "ok",
             "redis": "ok",
+            "redis_broker": "ok",
         },
     }

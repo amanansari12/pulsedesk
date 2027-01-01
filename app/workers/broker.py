@@ -13,8 +13,10 @@ When Redis is used, SmartRetryMiddleware is registered to automatically
 retry failed tasks with configurable delays and jitter.
 """
 
+import sentry_sdk
+
 # Base broker interface and in-memory broker implementation from Taskiq.
-from taskiq import AsyncBroker, InMemoryBroker
+from taskiq import AsyncBroker, InMemoryBroker, TaskiqEvents, TaskiqState
 
 # Middleware that provides automatic retry functionality for failed tasks.
 from taskiq.middlewares import SmartRetryMiddleware
@@ -89,3 +91,28 @@ def build_broker() -> AsyncBroker:
 
 # Create the shared broker instance used by workers and the application.
 broker = build_broker()
+
+
+def _init_sentry() -> None:
+    """Initialize Sentry for worker and scheduler processes when configured."""
+    if (
+        settings.sentry_dsn is not None
+        and settings.sentry_dsn.get_secret_value().strip()
+    ):
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn.get_secret_value().strip(),
+            environment=settings.environment,
+            send_default_pii=False,
+        )
+
+
+@broker.on_event(TaskiqEvents.WORKER_STARTUP)
+async def _on_worker_startup(state: TaskiqState) -> None:
+    """Configure Sentry when a Taskiq worker process starts."""
+    _init_sentry()
+
+
+@broker.on_event(TaskiqEvents.CLIENT_STARTUP)
+async def _on_client_startup(state: TaskiqState) -> None:
+    """Configure Sentry when a Taskiq client or scheduler starts."""
+    _init_sentry()

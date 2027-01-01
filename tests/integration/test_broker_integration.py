@@ -5,6 +5,7 @@ Run with:
 """
 
 import asyncio
+import inspect
 import json
 from uuid import uuid4
 
@@ -33,7 +34,12 @@ async def test_app_broker_is_redis_stream_broker_and_dispatches_webhook() -> Non
     await broker.startup()
     try:
         before = await redis_client.xrevrange(broker.queue_name, count=1)
-        last_id = before[0][0] if before else "0-0"
+        raw_last_id = before[0][0] if before else "0-0"
+        last_id = (
+            raw_last_id.decode("utf-8")
+            if isinstance(raw_last_id, bytes)
+            else (raw_last_id or "0-0")
+        )
 
         dispatcher = TaskiqJobDispatcher()
         await dispatcher.enqueue_webhook_delivery(delivery_id)
@@ -44,9 +50,12 @@ async def test_app_broker_is_redis_stream_broker_and_dispatches_webhook() -> Non
             max="+",
         )
         matching = [
-            (entry_id, fields)
-            for entry_id, fields in entries
-            if str(delivery_id) in json.dumps(fields)
+            (
+                entry_id.decode("utf-8") if isinstance(entry_id, bytes) else entry_id,
+                fields,
+            )
+            for entry_id, fields in (entries or [])
+            if entry_id is not None and str(delivery_id) in json.dumps(fields)
         ]
         added_entry_ids = [entry_id for entry_id, _ in matching]
 
@@ -83,7 +92,9 @@ async def test_redis_stream_broker_roundtrip_and_ack() -> None:
         async def _consume_one() -> bytes:
             async for message in test_broker.listen():
                 data = message.data
-                await message.ack()
+                ack_result = message.ack()
+                if inspect.isawaitable(ack_result):
+                    await ack_result
                 return data
             raise AssertionError("Broker stream ended without yielding a message.")
 

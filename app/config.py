@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     # Encryption key used to protect webhook signing secrets.
     webhook_secret_encryption_key: SecretStr | None = None
 
+    # Optional Sentry DSN for error tracking across API, worker, and scheduler.
+    sentry_dsn: SecretStr | None = None
+
     # Authentication token lifetimes.
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
