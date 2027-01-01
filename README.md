@@ -80,6 +80,7 @@ pulsedesk/
 │   ├── integration/            # Real PostgreSQL, Redis & Redis Streams broker tests
 │   └── e2e_test.py             # Standalone 11-stage live HTTP E2E suite
 ├── docker-compose.yml          # Local PostgreSQL 18.6 + Redis 7
+├── .env.example                # Environment variable template
 ├── pyproject.toml
 └── uv.lock
 ```
@@ -99,23 +100,58 @@ uv sync --locked
 ```
 
 ### 3. Configure `.env`
-Create a `.env` file in the project root (git-ignored):
+Copy `.env.example` to `.env` (git-ignored):
+
+**PowerShell:**
+```powershell
+Copy-Item .env.example .env
+```
+
+**bash / zsh:**
+```bash
+cp .env.example .env
+```
+
+Template (`.env.example`):
 
 ```dotenv
+# PostgreSQL connection string (localhost:5433 matches docker-compose.yml)
 DATABASE_URL=postgresql+asyncpg://pulsedesk:pulsedesk@localhost:5433/pulsedesk
+
+# Redis cache and rate limiting (logical DB 0)
 REDIS_CACHE_URL=redis://localhost:6379/0
+
+# Redis Taskiq broker (logical DB 1)
 REDIS_BROKER_URL=redis://localhost:6379/1
+
+# Taskiq broker selection: "redis" or "memory"
 TASKIQ_BROKER=redis
-JWT_SECRET=replace-with-a-strong-random-secret
+
+# JWT signing secret (generate with secrets.token_urlsafe(32))
+JWT_SECRET=
+
+# Fernet key for encrypting webhook signing secrets at rest (generate with Fernet.generate_key())
 WEBHOOK_SECRET_ENCRYPTION_KEY=
+
+# Optional settings
 ENVIRONMENT=development
 SENTRY_DSN=
 ```
 
-Generate a valid Fernet key for `WEBHOOK_SECRET_ENCRYPTION_KEY`:
+#### Generate Required Secret Keys
+
+Generate `JWT_SECRET` (random URL-safe string for HS256 JWT signing):
+```bash
+uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+*(Alternative with OpenSSL: `openssl rand -hex 32`)*
+
+Generate `WEBHOOK_SECRET_ENCRYPTION_KEY` (valid 32-byte URL-safe base64 Fernet key):
 ```bash
 uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
+
+Paste both generated values into `.env` with no spaces around `=` (e.g., `JWT_SECRET=...` and `WEBHOOK_SECRET_ENCRYPTION_KEY=...`). Never commit `.env` or real secret values.
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
@@ -336,5 +372,5 @@ uv lock --check
 
 ## Current Status & Next Steps
 
-- **Completed:** Core API, multi-tenant schema & migrations, Redis caching/rate limiting, Taskiq worker/scheduler tasks, structured JSON logging, Sentry wiring, broker Redis readiness check, auto-created default SLA policies, real PostgreSQL/Redis/broker integration tests, 11-stage E2E suite, and DB cleanup script.
-- **Not yet added:** `.env.example`, multi-stage `Dockerfile` / `.dockerignore`, full Compose stack (`api`, `worker`, `scheduler`, `migrate`), `Makefile`, GitHub Actions CI, load-test results, AWS deployment (EC2 + TLS + backups), and custom `httpx` DNS-pinning transport hardening.
+- **Completed:** Core API, multi-tenant schema & migrations, Redis caching/rate limiting, Taskiq worker/scheduler tasks, structured JSON logging, Sentry wiring, broker Redis readiness check, auto-created default SLA policies, real PostgreSQL/Redis/broker integration tests, 11-stage E2E suite, DB cleanup script, and `.env.example`.
+- **Not yet added:** Multi-stage `Dockerfile` / `.dockerignore`, full Compose stack (`api`, `worker`, `scheduler`, `migrate`), `Makefile`, GitHub Actions CI, load-test results, AWS deployment (EC2 + TLS + backups), and custom `httpx` DNS-pinning transport hardening.
