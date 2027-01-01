@@ -19,6 +19,7 @@ from app.db.models import OrganizationMember, OrganizationRole, User
 from app.db.session import get_db_session
 from app.repositories.organization_member import OrganizationMemberRepository
 from app.repositories.user import UserRepository
+from app.services.cache import CacheService
 
 # ---------------------------------------------------------
 # Shared dependencies
@@ -39,12 +40,24 @@ def get_redis_client(request: Request) -> Redis:
     return request.app.state.redis
 
 
+def get_cache_service(
+    redis_client: Annotated[Redis, Depends(get_redis_client)],
+) -> CacheService:
+    """Provide a CacheService using the shared application Redis client."""
+
+    return CacheService(redis_client)
+
+
 # Reusable database session dependency.
 DatabaseSession = Annotated[
     AsyncSession,
     Depends(get_db_session),
 ]
 
+CacheDependency = Annotated[
+    CacheService,
+    Depends(get_cache_service),
+]
 
 # ---------------------------------------------------------
 # Authentication dependencies

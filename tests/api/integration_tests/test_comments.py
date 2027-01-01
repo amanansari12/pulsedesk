@@ -7,6 +7,9 @@ AsyncClient and ASGITransport.
 TicketCommentService methods are mocked to isolate API behaviour
 from database operations and business logic, which are covered
 by service-layer unit tests.
+
+Database, authentication, and cache dependencies are overridden
+to avoid requiring PostgreSQL, Redis, or Taskiq during API tests.
 """
 
 from collections.abc import AsyncGenerator
@@ -20,16 +23,22 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import (
+    get_cache_service,
+    get_current_active_user,
+)
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.comments import router as comments_router
 from app.core.exceptions import NotFoundError
 from app.db.models import User
 from app.db.session import get_db_session
 from app.schemas.ticket_comment import TicketCommentResponse
+from app.services.cache import CacheService
 from app.services.ticket_comment import TicketCommentService
+
 
 # ---------------------------------------------------------
 # Test constants
@@ -51,10 +60,11 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     """
     Create an isolated asynchronous API test client.
 
-    The real comments router and exception handlers are registered.
-    Authentication and database dependencies are overridden.
+    The actual comments router and production exception handlers
+    are registered.
 
-    This avoids connecting to PostgreSQL or starting Redis and Taskiq.
+    Database, authentication, and cache dependencies are overridden
+    so tests do not require external infrastructure.
 
     Yields:
         AsyncClient: HTTP client used to send requests to FastAPI.
@@ -72,12 +82,20 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         prefix="/api/v1/organizations",
     )
 
+    # -----------------------------------------------------
+    # Database dependency override
+    # -----------------------------------------------------
+
     # Create a mocked asynchronous database session.
     session = AsyncMock(spec=AsyncSession)
 
     async def override_get_db_session() -> AsyncGenerator[AsyncSession]:
         """Provide a mocked database session to API dependencies."""
         yield cast(AsyncSession, session)
+
+    # -----------------------------------------------------
+    # Authentication dependency override
+    # -----------------------------------------------------
 
     # Provide a predictable authenticated user.
     current_user = cast(
@@ -92,11 +110,48 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         """Return the test user instead of performing JWT authentication."""
         return current_user
 
-    # Override database and authentication dependencies.
+    # -----------------------------------------------------
+    # Redis and cache dependency override
+    # -----------------------------------------------------
+
+    # Keep the object typed as AsyncMock while configuring it.
+    # Casting it to Redis here would cause Pylance to interpret
+    # methods such as get() as real Redis methods.
+    redis_mock = AsyncMock(spec=Redis)
+
+    # Simulate a cache miss.
+    redis_mock.get.return_value = None
+
+    # Simulate successful cache writes.
+    redis_mock.set.return_value = True
+
+    # Simulate successful organization cache-version increments.
+    redis_mock.incr.return_value = 1
+
+    # Provide a CacheService backed by mocked Redis.
+    def override_get_cache_service() -> CacheService:
+        """Return a cache service using the mocked Redis client."""
+
+        return CacheService(
+            cast(Redis, redis_mock),
+        )
+
+    # -----------------------------------------------------
+    # Register dependency overrides
+    # -----------------------------------------------------
+
     app.dependency_overrides[get_db_session] = override_get_db_session
+
     app.dependency_overrides[get_current_active_user] = override_get_current_active_user
 
-    # ASGITransport sends requests directly to the FastAPI application.
+    app.dependency_overrides[get_cache_service] = override_get_cache_service
+
+    # -----------------------------------------------------
+    # Create asynchronous HTTP client
+    # -----------------------------------------------------
+
+    # ASGITransport sends requests directly to the FastAPI app.
+    # It does not automatically run the application's lifespan.
     transport = ASGITransport(app=app)
 
     try:
@@ -105,9 +160,16 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
             base_url="http://testserver",
         ) as client:
             yield client
+
     finally:
-        # Prevent dependency overrides from leaking between tests.
+        # Remove dependency overrides to prevent them from
+        # leaking into other tests.
         app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------
+# Shared test data fixtures
+# ---------------------------------------------------------
 
 
 @pytest.fixture
@@ -161,7 +223,7 @@ async def test_add_ticket_comment_success(
 
     # Act
     response = await api_client.post(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json=valid_comment_payload,
     )
 
@@ -175,7 +237,6 @@ async def test_add_ticket_comment_success(
     # Retrieve the recorded service call.
     call = service_mock.await_args
 
-    # Ensure the mock recorded the call.
     assert call is not None
 
     # Verify the arguments passed to the service.
@@ -184,7 +245,7 @@ async def test_add_ticket_comment_success(
     assert call_kwargs["actor_user_id"] == USER_ID
     assert call_kwargs["organization_id"] == ORGANIZATION_ID
     assert call_kwargs["ticket_id"] == TICKET_ID
-    assert call_kwargs["comment_data"].body == ("Could you provide an update?")
+    assert call_kwargs["comment_data"].body == "Could you provide an update?"
 
 
 @pytest.mark.asyncio
@@ -205,7 +266,7 @@ async def test_add_ticket_comment_rejects_empty_body(
 
     # Act
     response = await api_client.post(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json={
             "body": "",
         },
@@ -236,7 +297,7 @@ async def test_add_ticket_comment_rejects_missing_body(
 
     # Act
     response = await api_client.post(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json={},
     )
 
@@ -264,7 +325,7 @@ async def test_add_ticket_comment_rejects_invalid_ticket_id(
 
     # Act
     response = await api_client.post(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments",
         json=valid_comment_payload,
     )
 
@@ -297,7 +358,7 @@ async def test_add_ticket_comment_ticket_not_found(
 
     # Act
     response = await api_client.post(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json=valid_comment_payload,
     )
 
@@ -340,7 +401,7 @@ async def test_get_ticket_comments_success(
 
     # Act
     response = await api_client.get(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
     # Assert
@@ -373,7 +434,7 @@ async def test_get_ticket_comments_empty_list(
 
     # Act
     response = await api_client.get(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
     # Assert
@@ -410,7 +471,7 @@ async def test_get_ticket_comments_ticket_not_found(
 
     # Act
     response = await api_client.get(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
     # Assert
@@ -444,7 +505,7 @@ async def test_get_ticket_comments_rejects_invalid_ticket_id(
 
     # Act
     response = await api_client.get(
-        (f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments"),
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments",
     )
 
     # Assert

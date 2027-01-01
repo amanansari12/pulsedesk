@@ -1,5 +1,6 @@
 """Application service for ticket-tag association operations."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -12,15 +13,23 @@ from app.repositories.tag import TagRepository
 from app.repositories.ticket import TicketRepository
 from app.repositories.ticket_tag import TicketTagRepository
 from app.schemas.tag import TagCreate
+from app.services.cache import CacheService
+
+logger = logging.getLogger(__name__)
 
 
 class TicketTagService:
     """Manage tag associations for tickets within an organization."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        cache_service: CacheService | None = None,
+    ) -> None:
         """Initialize the service and its required repositories."""
 
         self.session = session
+        self.cache_service = cache_service
 
         self.membership_repository = OrganizationMemberRepository(session)
         self.ticket_repository = TicketRepository(session)
@@ -136,6 +145,28 @@ class TicketTagService:
 
         return await self.tag_repository.create(tag)
 
+    async def _invalidate_ticket_list_cache(
+        self,
+        organization_id: UUID,
+    ) -> None:
+        """Invalidate cached ticket lists after a tag association changes.
+
+        Cache invalidation is best-effort. A Redis failure must not
+        cause an already committed tag operation to fail.
+        """
+
+        if self.cache_service is None:
+            return
+
+        try:
+            await self.cache_service.invalidate_organization(organization_id)
+        except Exception:
+            logger.exception(
+                "Unexpected error while invalidating ticket-list cache "
+                "for organization %s after tag association change.",
+                organization_id,
+            )
+
     # ======================================================================
     # ADD TAG TO TICKET
     # ======================================================================
@@ -205,6 +236,8 @@ class TicketTagService:
                 )
 
             # The transaction has committed successfully.
+            await self._invalidate_ticket_list_cache(organization_id)
+
             return ticket_tag
 
         except IntegrityError as exc:
@@ -266,3 +299,6 @@ class TicketTagService:
 
             # 4. Delete only the association.
             await self.ticket_tag_repository.delete(ticket_tag)
+
+        # The transaction has committed successfully.
+        await self._invalidate_ticket_list_cache(organization_id)

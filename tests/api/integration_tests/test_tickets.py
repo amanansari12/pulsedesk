@@ -21,9 +21,19 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import (
+    get_current_active_user,
+    get_current_organization_member,
+    get_redis_client,
+)
 from app.api.v1 import tickets as ticket_api
-from app.db.models import TicketPriority, TicketStatus, User
+from app.db.models import (
+    OrganizationMember,
+    OrganizationRole,
+    TicketPriority,
+    TicketStatus,
+    User,
+)
 from app.db.session import get_db_session
 from app.schemas.ticket import TicketUpdate
 
@@ -83,8 +93,9 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     """
     Create an isolated FastAPI application for ticket API tests.
 
-    Authentication and database session dependencies are overridden.
-    The actual ticket API router and its request validation remain active.
+    Authentication, organization membership, database session,
+    and Redis dependencies are overridden. The actual ticket API
+    router and request validation remain active.
     """
 
     app = FastAPI()
@@ -97,18 +108,43 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         ),
     )
 
+    membership = cast(
+        OrganizationMember,
+        SimpleNamespace(
+            user_id=USER_ID,
+            organization_id=ORGANIZATION_ID,
+            role=OrganizationRole.CUSTOMER,
+        ),
+    )
+
     session = AsyncMock(spec=AsyncSession)
+
+    # Simulate an empty cache. The endpoint should then use TicketService.
+    redis_client = AsyncMock()
+    redis_client.get.return_value = None
 
     async def override_current_active_user() -> User:
         """Return the authenticated test user."""
         return user
 
+    async def override_get_current_organization_member() -> OrganizationMember:
+        """Return the test user's organization membership."""
+        return membership
+
     async def override_get_db_session() -> AsyncGenerator[AsyncSession]:
         """Provide a mocked asynchronous database session."""
         yield cast(AsyncSession, session)
 
+    def override_get_redis_client() -> AsyncMock:
+        """Return the mocked asynchronous Redis client."""
+        return redis_client
+
     app.dependency_overrides[get_current_active_user] = override_current_active_user
+    app.dependency_overrides[get_current_organization_member] = (
+        override_get_current_organization_member
+    )
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_redis_client] = override_get_redis_client
 
     app.include_router(
         ticket_api.router,

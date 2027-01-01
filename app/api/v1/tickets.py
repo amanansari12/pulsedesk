@@ -13,16 +13,28 @@ This module exposes HTTP endpoints for:
 All business logic is delegated to TicketService.
 """
 
+import logging
 from datetime import datetime
 from math import ceil
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
-from app.db.models import TicketPriority, TicketStatus, User
+from app.api.dependencies import (
+    CacheDependency,
+    get_current_active_user,
+    get_current_organization_member,
+)
+from app.db.models import (
+    OrganizationMember,
+    OrganizationRole,
+    TicketPriority,
+    TicketStatus,
+    User,
+)
 from app.db.session import get_db_session
 from app.schemas.ticket import (
     TicketAssignmentRequest,
@@ -42,10 +54,16 @@ from app.workers.dispatcher import TaskiqJobDispatcher
 
 router = APIRouter()
 
+logger = logging.getLogger(__name__)
 
 DatabaseSession = Annotated[
     AsyncSession,
     Depends(get_db_session),
+]
+
+CurrentOrganizationMember = Annotated[
+    OrganizationMember,
+    Depends(get_current_organization_member),
 ]
 
 CurrentActiveUser = Annotated[
@@ -69,6 +87,7 @@ async def create_ticket(
     ticket_data: TicketCreate,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> TicketResponse:
     """
     Create a new support ticket.
@@ -79,36 +98,20 @@ async def create_ticket(
 
     Webhook jobs are dispatched after the database transaction
     commits.
-
-    Args:
-        organization_id: Organization that owns the ticket.
-        ticket_data: Ticket title, description and priority.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        TicketResponse: Newly created ticket.
-
-    Raises:
-        NotFoundError: If the organization is inaccessible
-            or the required SLA policy does not exist.
-        ForbiddenError: If the user's role cannot create tickets.
     """
 
-    # Initialize the ticket service.
     ticket_service = TicketService(
         session=session,
         job_dispatcher=TaskiqJobDispatcher(),
+        cache_service=cache_service,
     )
 
-    # Delegate ticket creation and all related business logic.
     ticket = await ticket_service.create_ticket(
         actor_user_id=current_user.id,
         organization_id=organization_id,
         ticket_data=ticket_data,
     )
 
-    # Convert the SQLAlchemy model into its response schema.
     return TicketResponse.model_validate(ticket)
 
 
@@ -125,7 +128,9 @@ async def create_ticket(
 async def get_tickets(
     organization_id: UUID,
     current_user: CurrentActiveUser,
+    membership: CurrentOrganizationMember,
     session: DatabaseSession,
+    cache_service: CacheDependency,
     ticket_status: Annotated[
         TicketStatus | None,
         Query(alias="status"),
@@ -145,42 +150,77 @@ async def get_tickets(
     """
     Retrieve organization tickets with filtering and pagination.
 
-    Supported filters:
-    - status
-    - priority
-    - assigned_to
-    - created_from
-    - created_to
-    - tag
-    - q (full-text search)
+    Ticket-list responses are cached in Redis.
 
-    Customers can only see their own tickets.
-    Agents and administrators can see all organization tickets.
+    Customers receive a user-specific cache scope because
+    they can only view tickets they created.
 
-    Args:
-        organization_id: Organization being queried.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-        ticket_status: Optional ticket status filter.
-        priority: Optional priority filter.
-        assigned_to: Optional assignee filter.
-        created_from: Optional starting creation timestamp.
-        created_to: Optional ending creation timestamp.
-        tag: Optional tag-name filter.
-        q: Optional PostgreSQL full-text search query.
-        page: Requested page number.
-        limit: Number of tickets per page.
-
-    Returns:
-        TicketListResponse: Paginated ticket collection.
+    Agents and administrators share the organization-wide
+    cache scope.
     """
+
+    # -----------------------------------------------------
+    # Step 1: Determine the visibility scope.
+    # -----------------------------------------------------
+
+    if membership.role == OrganizationRole.CUSTOMER:
+        scope = f"user:{current_user.id}"
+    else:
+        scope = "all"
+
+    # -----------------------------------------------------
+    # Step 2: Build query parameters.
+    # -----------------------------------------------------
+
+    query_params = {
+        "status": ticket_status,
+        "priority": priority,
+        "assigned_to": assigned_to,
+        "created_from": created_from,
+        "created_to": created_to,
+        "tag": tag,
+        "q": q,
+        "page": page,
+        "limit": limit,
+    }
+
+    # -----------------------------------------------------
+    # Step 3: Generate the cache key.
+    # -----------------------------------------------------
+
+    cache_key = await cache_service.build_ticket_list_key(
+        organization_id=organization_id,
+        scope=scope,
+        query_params=query_params,
+    )
+
+    # -----------------------------------------------------
+    # Step 4: Read from cache when a key is available.
+    # -----------------------------------------------------
+
+    if cache_key is not None:
+        cached_data = await cache_service.get_json(cache_key)
+
+        if cached_data is not None:
+            try:
+                return TicketListResponse.model_validate(cached_data)
+
+            except ValidationError:
+                # Invalid cached data must not break the API.
+                logger.warning(
+                    "Invalid cached ticket-list response for organization %s",
+                    organization_id,
+                )
+
+    # -----------------------------------------------------
+    # Step 5: Retrieve tickets from PostgreSQL.
+    # -----------------------------------------------------
 
     ticket_service = TicketService(
         session=session,
         job_dispatcher=TaskiqJobDispatcher(),
     )
 
-    # Retrieve the filtered tickets and total matching count.
     tickets, total = await ticket_service.get_tickets(
         actor_user_id=current_user.id,
         organization_id=organization_id,
@@ -195,16 +235,31 @@ async def get_tickets(
         limit=limit,
     )
 
-    # Calculate how many pages are needed for all matching tickets.
+    # -----------------------------------------------------
+    # Step 6: Construct the response.
+    # -----------------------------------------------------
+
     total_pages = ceil(total / limit) if total else 0
 
-    return TicketListResponse(
+    response = TicketListResponse(
         items=[TicketResponse.model_validate(ticket) for ticket in tickets],
         total=total,
         page=page,
         limit=limit,
         pages=total_pages,
     )
+
+    # -----------------------------------------------------
+    # Step 7: Cache the response when Redis is available.
+    # -----------------------------------------------------
+
+    if cache_key is not None:
+        await cache_service.set_json(
+            cache_key,
+            response.model_dump(mode="json"),
+        )
+
+    return response
 
 
 # ---------------------------------------------------------
@@ -228,20 +283,6 @@ async def get_ticket(
 
     The service checks organization membership and ensures
     customers can only access tickets they created.
-
-    Args:
-        organization_id: Organization owning the ticket.
-        ticket_id: UUID of the requested ticket.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        TicketResponse: Requested ticket.
-
-    Raises:
-        NotFoundError: If the ticket does not exist,
-            belongs to another organization, or is not
-            visible to the current customer.
     """
 
     ticket_service = TicketService(
@@ -274,53 +315,30 @@ async def update_ticket(
     ticket_data: TicketPatchRequest,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> TicketResponse:
     """
     Partially update a ticket.
 
-    The endpoint supports two types of operations:
+    Supports updating ticket fields or changing ticket status.
 
-    1. Update title, description or priority.
-    2. Change ticket status.
+    Status changes go through change_ticket_status() to
+    validate the permitted ticket lifecycle transitions.
 
-    Status changes use change_ticket_status(), which
-    validates the permitted ticket lifecycle transitions.
-
-    Other updates use update_ticket().
-
-    The request schema prevents both operations from being
-    submitted together, ensuring that one service transaction
-    handles each request.
-
-    Args:
-        organization_id: Organization owning the ticket.
-        ticket_id: Ticket being updated.
-        ticket_data: Fields to update.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        TicketResponse: Updated ticket.
-
-    Raises:
-        ForbiddenError: If the user cannot update tickets.
-        NotFoundError: If the ticket cannot be found.
-        ConflictError: If the requested status transition
-            is invalid.
+    Other updates go through update_ticket().
     """
 
     ticket_service = TicketService(
         session=session,
         job_dispatcher=TaskiqJobDispatcher(),
+        cache_service=cache_service,
     )
 
-    # Extract only fields explicitly supplied by the client.
     update_data = ticket_data.model_dump(
         exclude_unset=True,
     )
 
     if "status" in update_data:
-        # Status changes must go through the lifecycle validator.
         ticket = await ticket_service.change_ticket_status(
             actor_user_id=current_user.id,
             organization_id=organization_id,
@@ -329,7 +347,6 @@ async def update_ticket(
         )
 
     else:
-        # Convert the API request into the existing service schema.
         service_data = TicketUpdate.model_validate(update_data)
 
         ticket = await ticket_service.update_ticket(
@@ -358,30 +375,21 @@ async def assign_ticket(
     assignment_data: TicketAssignmentRequest,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> TicketResponse:
     """
     Assign a ticket to an organization agent or administrator.
 
     Passing assigned_to as null removes the current assignment.
 
-    The service validates that the target user:
-    - Belongs to the same organization.
-    - Has the AGENT or ADMIN role.
-
-    Args:
-        organization_id: Organization owning the ticket.
-        ticket_id: Ticket being assigned.
-        assignment_data: Target user UUID or null.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        TicketResponse: Ticket with updated assignment.
+    The service validates that the target user belongs to
+    the same organization and has an eligible role.
     """
 
     ticket_service = TicketService(
         session=session,
         job_dispatcher=TaskiqJobDispatcher(),
+        cache_service=cache_service,
     )
 
     ticket = await ticket_service.assign_ticket(
@@ -408,28 +416,19 @@ async def delete_ticket(
     ticket_id: UUID,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> Response:
     """
     Soft-delete a ticket.
 
-    Only organization administrators can delete tickets.
-
-    The service sets deleted_at rather than physically
+    The service sets deleted_at instead of physically
     removing the ticket from PostgreSQL.
-
-    Args:
-        organization_id: Organization owning the ticket.
-        ticket_id: Ticket to delete.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        Response: HTTP 204 No Content.
     """
 
     ticket_service = TicketService(
         session=session,
         job_dispatcher=TaskiqJobDispatcher(),
+        cache_service=cache_service,
     )
 
     await ticket_service.delete_ticket(
@@ -462,26 +461,7 @@ async def get_ticket_events(
     """
     Retrieve the audit history of a ticket.
 
-    Events include:
-    - ticket.created
-    - ticket.assigned
-    - ticket.status_changed
-    - ticket.priority_changed
-    - ticket.comment_added
-    - ticket.resolved
-    - ticket.reopened
-    - ticket.deleted
-
     Customers can only access events for their own tickets.
-
-    Args:
-        organization_id: Organization owning the ticket.
-        ticket_id: Ticket whose events are requested.
-        current_user: Authenticated and active user.
-        session: Asynchronous database session.
-
-    Returns:
-        list[TicketEventResponse]: Ticket event history.
     """
 
     ticket_service = TicketService(

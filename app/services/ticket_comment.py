@@ -21,6 +21,7 @@ from app.repositories.ticket_event import TicketEventRepository
 from app.repositories.webhook_delivery import WebhookDeliveryRepository
 from app.repositories.webhook_endpoint import WebhookEndpointRepository
 from app.schemas.ticket_comment import TicketCommentCreate
+from app.services.cache import CacheService
 from app.services.dispatcher import JobDispatcher
 
 logger = logging.getLogger(__name__)
@@ -33,9 +34,11 @@ class TicketCommentService:
         self,
         session: AsyncSession,
         job_dispatcher: JobDispatcher,
+        cache_service: CacheService | None = None,
     ) -> None:
         self.session = session
         self.job_dispatcher = job_dispatcher
+        self.cache_service = cache_service
 
         self.membership_repository = OrganizationMemberRepository(session)
         self.ticket_repository = TicketRepository(session)
@@ -176,6 +179,28 @@ class TicketCommentService:
                     ticket_id,
                 )
 
+    async def _invalidate_ticket_list_cache(
+        self,
+        organization_id: UUID,
+    ) -> None:
+        """Invalidate cached ticket lists after a comment is created.
+
+        Cache invalidation is best-effort. A Redis failure must not
+        cause an already committed comment operation to fail.
+        """
+
+        if self.cache_service is None:
+            return
+
+        try:
+            await self.cache_service.invalidate_organization(organization_id)
+        except Exception:
+            logger.exception(
+                "Unexpected error while invalidating ticket-list cache "
+                "for organization %s after comment creation.",
+                organization_id,
+            )
+
     # ======================================================================
     # ADD COMMENT
     # ======================================================================
@@ -270,11 +295,18 @@ class TicketCommentService:
                 ticket_event=ticket_event,
             )
 
-        # 8. Transaction has committed. Dispatch webhook jobs.
+        # 8. Transaction has committed.
+        # Invalidate cached ticket lists because comments participate
+        # in PostgreSQL full-text ticket search.
+        await self._invalidate_ticket_list_cache(organization_id)
+
+        # 9. Dispatch webhook jobs after commit.
         await self._dispatch_webhook_deliveries(
             delivery_ids=delivery_ids,
             ticket_id=ticket.id,
         )
+
+        return comment
 
         return comment
 

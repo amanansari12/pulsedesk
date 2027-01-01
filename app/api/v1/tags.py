@@ -1,11 +1,15 @@
 """
 Ticket tag API endpoints.
 
-This module exposes endpoints for adding and removing tags
-from tickets within an organization.
+This module exposes HTTP endpoints for:
+- Adding organization tags to tickets.
+- Removing tag associations from tickets.
 
-Business logic and database operations are delegated to
-the ticket-tag service layer.
+Business logic, authorization, and database operations are
+delegated to the service layer.
+
+TicketTagService also handles ticket-list cache invalidation
+after successful database mutations.
 """
 
 from typing import Annotated
@@ -14,7 +18,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import CacheDependency, get_current_active_user
 from app.db.models import User
 from app.db.session import get_db_session
 from app.schemas.tag import TagCreate, TagResponse
@@ -28,12 +32,16 @@ from app.services.ticket_tag import TicketTagService
 router = APIRouter()
 
 
+# Reusable dependency for retrieving the asynchronous
+# database session associated with the current request.
 DatabaseSession = Annotated[
     AsyncSession,
     Depends(get_db_session),
 ]
 
 
+# Reusable dependency for retrieving the authenticated
+# and active user making the request.
 CurrentActiveUser = Annotated[
     User,
     Depends(get_current_active_user),
@@ -41,7 +49,7 @@ CurrentActiveUser = Annotated[
 
 
 # ---------------------------------------------------------
-# Ticket tag endpoints
+# Add tag to ticket
 # ---------------------------------------------------------
 
 
@@ -56,15 +64,28 @@ async def add_tag_to_ticket(
     tag_data: TagCreate,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> TagResponse:
     """
     Add an organization tag to a ticket.
 
-    If the tag does not exist in the organization, the service
-    creates it. If it already exists, the existing tag is reused.
+    If the tag does not exist within the organization,
+    the service creates it.
 
-    Only organization agents and administrators can manage
-    ticket tags.
+    If the tag already exists, the existing organization
+    tag is reused.
+
+    Only organization agents and administrators can
+    manage ticket tags.
+
+    The service is responsible for:
+    - Validating organization membership and permissions.
+    - Verifying that the ticket belongs to the organization.
+    - Creating or retrieving the organization tag.
+    - Creating the ticket-tag association.
+    - Committing the database transaction.
+    - Invalidating the organization's ticket-list cache
+      after a successful mutation.
 
     Args:
         organization_id: UUID of the organization.
@@ -72,19 +93,23 @@ async def add_tag_to_ticket(
         tag_data: Tag name supplied in the request body.
         current_user: Authenticated and active user.
         session: Asynchronous database session.
+        cache_service: Cache service used to invalidate
+            cached ticket-list responses.
 
     Returns:
-        TagResponse: The tag added to the ticket.
+        TagResponse: The organization tag associated
+        with the ticket.
     """
 
-    # Initialize the ticket-tag service.
-    ticket_tag_service = TicketTagService(session)
+    # Initialize the ticket-tag service with the database
+    # session and shared cache service.
+    ticket_tag_service = TicketTagService(
+        session=session,
+        cache_service=cache_service,
+    )
 
-    # Add the tag to the ticket.
-    #
-    # The service verifies organization membership and role,
-    # checks that the ticket belongs to the organization,
-    # and creates or reuses the organization tag.
+    # Delegate authorization, tag creation or retrieval,
+    # and ticket-tag association to the service layer.
     ticket_tag = await ticket_tag_service.add_tag(
         actor_user_id=current_user.id,
         organization_id=organization_id,
@@ -92,8 +117,12 @@ async def add_tag_to_ticket(
         tag_data=tag_data,
     )
 
-    # TicketTag stores the association IDs, not the Tag object.
-    # Retrieve the actual tag so that we can return TagResponse.
+    # TicketTag represents the association between a ticket
+    # and a tag. It stores the tag_id rather than the complete
+    # Tag object.
+    #
+    # Retrieve the actual organization tag to construct
+    # the TagResponse returned by this endpoint.
     tag_service = TagService(session)
 
     tag = await tag_service.get_tag(
@@ -102,7 +131,13 @@ async def add_tag_to_ticket(
         tag_id=ticket_tag.tag_id,
     )
 
+    # Convert the SQLAlchemy Tag model into the response schema.
     return TagResponse.model_validate(tag)
+
+
+# ---------------------------------------------------------
+# Remove tag from ticket
+# ---------------------------------------------------------
 
 
 @router.delete(
@@ -115,32 +150,50 @@ async def remove_tag_from_ticket(
     tag_id: UUID,
     current_user: CurrentActiveUser,
     session: DatabaseSession,
+    cache_service: CacheDependency,
 ) -> Response:
     """
     Remove a tag association from a ticket.
 
-    This operation removes the association between the ticket
-    and the tag. It does not delete the organization-level tag.
+    This operation removes the association between the
+    specified ticket and organization tag.
 
-    Only organization agents and administrators can manage
-    ticket tags.
+    It does not delete the organization-level tag itself.
+
+    Only organization agents and administrators can
+    manage ticket tags.
+
+    The service is responsible for:
+    - Validating organization membership and permissions.
+    - Verifying that the ticket belongs to the organization.
+    - Finding the ticket-tag association.
+    - Removing the association.
+    - Committing the database transaction.
+    - Invalidating the organization's ticket-list cache
+      after a successful mutation.
 
     Args:
         organization_id: UUID of the organization.
         ticket_id: UUID of the ticket.
-        tag_id: UUID of the tag to remove.
+        tag_id: UUID of the organization tag to remove.
         current_user: Authenticated and active user.
         session: Asynchronous database session.
+        cache_service: Cache service used to invalidate
+            cached ticket-list responses.
 
     Returns:
         Response: Empty HTTP 204 No Content response.
     """
 
-    # Initialize the ticket-tag service.
-    ticket_tag_service = TicketTagService(session)
+    # Initialize the ticket-tag service with the database
+    # session and shared cache service.
+    ticket_tag_service = TicketTagService(
+        session=session,
+        cache_service=cache_service,
+    )
 
-    # Delegate authorization, ticket lookup, association lookup,
-    # and association deletion to the service layer.
+    # Delegate authorization, association lookup, and
+    # association removal to the service layer.
     await ticket_tag_service.remove_tag(
         actor_user_id=current_user.id,
         organization_id=organization_id,
@@ -148,4 +201,7 @@ async def remove_tag_from_ticket(
         tag_id=tag_id,
     )
 
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    # Return an empty HTTP 204 response.
+    return Response(
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
