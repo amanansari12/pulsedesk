@@ -241,10 +241,19 @@ class WebhookService:
     ) -> list[WebhookEndpoint]:
         """Retrieve all webhook endpoints belonging to an organization."""
 
-        await self._get_membership(
+        membership = await self._get_membership(
             actor_user_id,
             organization_id,
         )
+
+        if membership.role not in (
+            OrganizationRole.ADMIN,
+            OrganizationRole.AGENT,
+        ):
+            raise ForbiddenError(
+                "Only administrators and agents can view webhooks.",
+                code="INSUFFICIENT_PERMISSIONS",
+            )
 
         return await self.endpoint_repository.get_all(organization_id)
 
@@ -341,10 +350,19 @@ class WebhookService:
     ) -> list[WebhookDelivery]:
         """Retrieve delivery history for a webhook endpoint."""
 
-        await self._get_membership(
+        membership = await self._get_membership(
             actor_user_id,
             organization_id,
         )
+
+        if membership.role not in (
+            OrganizationRole.ADMIN,
+            OrganizationRole.AGENT,
+        ):
+            raise ForbiddenError(
+                "Only administrators and agents can view webhook deliveries.",
+                code="INSUFFICIENT_PERMISSIONS",
+            )
 
         # First verify that the endpoint belongs to this organization.
         endpoint = await self.endpoint_repository.get_by_id(

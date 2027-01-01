@@ -8,12 +8,16 @@ startup and shutdown operations.
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, status
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.router import api_router
 from app.config import settings
+from app.db.session import engine
 from app.workers.broker import broker
 
 
@@ -66,9 +70,49 @@ register_exception_handlers(app)
 app.include_router(api_router)
 
 
-@app.get("/health")
+@app.get("/health/live")
+@app.get("/health", include_in_schema=False)
 async def health_check():
+    """
+    Check whether the application process is running.
+
+    This endpoint does not check external dependencies.
+    """
+
     return {
         "status": "ok",
         "environment": settings.environment,
+    }
+
+
+@app.get("/health/ready")
+async def readiness_check(request: Request):
+    """
+    Check whether the application is ready to handle requests.
+
+    Verifies that PostgreSQL and Redis are reachable.
+    """
+
+    try:
+        # Check PostgreSQL connectivity.
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+
+        # Check Redis connectivity.
+        redis_client = request.app.state.redis
+        await redis_client.ping()
+
+    except (SQLAlchemyError, RedisError, OSError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service is not ready.",
+        )
+
+    return {
+        "status": "ok",
+        "environment": settings.environment,
+        "dependencies": {
+            "database": "ok",
+            "redis": "ok",
+        },
     }
