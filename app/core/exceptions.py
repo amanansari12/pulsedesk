@@ -41,3 +41,15 @@ class ConflictError(ServiceError):
         code: str = "CONFLICT",
     ) -> None:
         super().__init__(message, code=code)
+
+
+class UnauthorizedError(ServiceError):
+    """Raised when authentication credentials are invalid or missing."""
+
+    def __init__(
+        self,
+        message: str = "Authentication is required.",
+        *,
+        code: str = "UNAUTHORIZED",
+    ) -> None:
+        super().__init__(message, code=code)

@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.exceptions import ConflictError, ForbiddenError
+from app.core.exceptions import ConflictError, UnauthorizedError
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -56,7 +56,7 @@ class AuthService:
             ValueError,
         ) as exc:
             # Do not expose internal JWT validation details.
-            raise ForbiddenError(
+            raise UnauthorizedError(
                 "Invalid or expired refresh token.",
                 code="INVALID_REFRESH_TOKEN",
             ) from exc
@@ -145,7 +145,7 @@ class AuthService:
                 )
                 or not user.is_active
             ):
-                raise ForbiddenError(
+                raise UnauthorizedError(
                     "Invalid email or password.",
                     code="INVALID_CREDENTIALS",
                 )
@@ -206,14 +206,14 @@ class AuthService:
             )
 
             if stored_token is None:
-                raise ForbiddenError(
+                raise UnauthorizedError(
                     "Invalid or expired refresh token.",
                     code="INVALID_REFRESH_TOKEN",
                 )
 
             # Verify that the stored record matches the signed JWT claims.
             if stored_token.user_id != user_id or stored_token.family_id != family_id:
-                raise ForbiddenError(
+                raise UnauthorizedError(
                     "Invalid or expired refresh token.",
                     code="INVALID_REFRESH_TOKEN",
                 )
@@ -227,7 +227,7 @@ class AuthService:
                 stored_token.revoked_at is not None
                 or stored_token.expires_at <= datetime.now(UTC)
             ):
-                raise ForbiddenError(
+                raise UnauthorizedError(
                     "Invalid or expired refresh token.",
                     code="INVALID_REFRESH_TOKEN",
                 )
@@ -282,19 +282,19 @@ class AuthService:
         # This ensures token-family revocation is committed before an error
         # is raised to the caller.
         if reuse_detected:
-            raise ForbiddenError(
+            raise UnauthorizedError(
                 "Refresh-token reuse detected. The token family has been revoked.",
                 code="REFRESH_TOKEN_REUSE_DETECTED",
             )
 
         if account_invalid:
-            raise ForbiddenError(
+            raise UnauthorizedError(
                 "The account is inactive or no longer available.",
                 code="ACCOUNT_INACTIVE",
             )
 
         if response is None:
-            raise ForbiddenError(
+            raise UnauthorizedError(
                 "Unable to refresh authentication tokens.",
                 code="INVALID_REFRESH_TOKEN",
             )

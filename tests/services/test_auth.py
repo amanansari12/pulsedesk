@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, ForbiddenError
+from app.core.exceptions import ConflictError, UnauthorizedError
 from app.db.models import RefreshToken, User
 from app.schemas.auth import LoginRequest
 from app.schemas.user import UserCreate
@@ -395,7 +395,7 @@ async def test_login_rejects_invalid_credentials(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.login(login_credentials)
 
     assert exc_info.value.code == "INVALID_CREDENTIALS"
@@ -551,7 +551,7 @@ async def test_refresh_rejects_unknown_token(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("unknown-refresh-token")
 
     assert exc_info.value.code == "INVALID_REFRESH_TOKEN"
@@ -607,7 +607,7 @@ async def test_refresh_rejects_already_revoked_token(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("revoked-refresh-token")
 
     assert exc_info.value.code == "INVALID_REFRESH_TOKEN"
@@ -662,7 +662,7 @@ async def test_refresh_rejects_expired_database_token(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("expired-refresh-token")
 
     assert exc_info.value.code == "INVALID_REFRESH_TOKEN"
@@ -718,7 +718,7 @@ async def test_refresh_detects_reuse_and_revokes_token_family(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("reused-refresh-token")
 
     assert exc_info.value.code == "REFRESH_TOKEN_REUSE_DETECTED"
@@ -784,7 +784,7 @@ async def test_refresh_revokes_family_for_inactive_account(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("inactive-account-refresh-token")
 
     assert exc_info.value.code == "ACCOUNT_INACTIVE"
@@ -817,7 +817,7 @@ async def test_refresh_rejects_invalid_jwt(
     ):
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.refresh("invalid-jwt")
 
     assert exc_info.value.code == "INVALID_REFRESH_TOKEN"
@@ -885,7 +885,7 @@ async def test_logout_rejects_invalid_refresh_token(
 
         service = AuthService(mock_session)
 
-        with pytest.raises(ForbiddenError) as exc_info:
+        with pytest.raises(UnauthorizedError) as exc_info:
             await service.logout("invalid-refresh-token")
 
     assert exc_info.value.code == "INVALID_REFRESH_TOKEN"

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.router import api_router
-from app.core.exceptions import ConflictError, ForbiddenError
+from app.core.exceptions import ConflictError, UnauthorizedError
 from app.db.session import get_db_session
 from app.schemas.auth import TokenResponse
 from app.services.auth import AuthService
@@ -270,12 +270,12 @@ async def test_login_rejects_invalid_credentials(
     valid_login_payload: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify that invalid login credentials return HTTP 403."""
+    """Verify that invalid login credentials return HTTP 401."""
 
     client, _ = api_client
 
     login_mock = AsyncMock(
-        side_effect=ForbiddenError(
+        side_effect=UnauthorizedError(
             "Invalid email or password.",
             code="INVALID_CREDENTIALS",
         ),
@@ -288,7 +288,7 @@ async def test_login_rejects_invalid_credentials(
         json=valid_login_payload,
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 401
     assert response.json() == {
         "error": {
             "code": "INVALID_CREDENTIALS",
@@ -363,12 +363,12 @@ async def test_refresh_rejects_invalid_refresh_token(
     valid_refresh_payload: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify that an invalid refresh token returns HTTP 403."""
+    """Verify that an invalid refresh token returns HTTP 401."""
 
     client, _ = api_client
 
     refresh_mock = AsyncMock(
-        side_effect=ForbiddenError(
+        side_effect=UnauthorizedError(
             "Invalid or expired refresh token.",
             code="INVALID_REFRESH_TOKEN",
         ),
@@ -381,7 +381,7 @@ async def test_refresh_rejects_invalid_refresh_token(
         json=valid_refresh_payload,
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 401
     assert response.json() == {
         "error": {
             "code": "INVALID_REFRESH_TOKEN",
@@ -448,12 +448,12 @@ async def test_logout_rejects_invalid_refresh_token(
     valid_refresh_payload: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify that logout with an invalid token returns HTTP 403."""
+    """Verify that logout with an invalid token returns HTTP 401."""
 
     client, _ = api_client
 
     logout_mock = AsyncMock(
-        side_effect=ForbiddenError(
+        side_effect=UnauthorizedError(
             "Invalid or expired refresh token.",
             code="INVALID_REFRESH_TOKEN",
         ),
@@ -466,7 +466,7 @@ async def test_logout_rejects_invalid_refresh_token(
         json=valid_refresh_payload,
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 401
     assert response.json() == {
         "error": {
             "code": "INVALID_REFRESH_TOKEN",

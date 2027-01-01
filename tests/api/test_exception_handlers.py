@@ -1,6 +1,6 @@
 """Tests for centralized API exception handlers."""
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.exception_handlers import register_exception_handlers
@@ -129,3 +129,53 @@ def test_unexpected_exception_handler() -> None:
 
     # Internal exception details must not be exposed to the API client.
     assert "Internal database connection details." not in response.text
+
+
+def test_http_exception_handler() -> None:
+    """Verify that HTTPException uses the standard error format."""
+
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/test")
+    async def raise_exception() -> None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication credentials were not provided.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    with TestClient(app) as client:
+        response = client.get("/test")
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {
+            "code": "UNAUTHORIZED",
+            "message": "Authentication credentials were not provided.",
+        }
+    }
+
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_validation_exception_handler() -> None:
+    """Verify that request validation errors use the standard format."""
+
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/test")
+    async def test_endpoint(value: int) -> dict[str, int]:
+        return {"value": value}
+
+    with TestClient(app) as client:
+        response = client.get("/test?value=invalid")
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "Request validation failed.",
+        }
+    }
