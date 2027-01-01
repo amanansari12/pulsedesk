@@ -5,6 +5,7 @@ Provides database sessions, Redis clients, and authentication
 dependencies for identifying and validating the current user.
 """
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
@@ -12,8 +13,11 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.rate_limiter import RateLimiter
 from app.core.security import decode_token
 from app.db.models import OrganizationMember, OrganizationRole, User
 from app.db.session import get_db_session
@@ -24,6 +28,7 @@ from app.services.cache import CacheService
 # ---------------------------------------------------------
 # Shared dependencies
 # ---------------------------------------------------------
+logger = logging.getLogger(__name__)
 
 
 def get_redis_client(request: Request) -> Redis:
@@ -48,6 +53,20 @@ def get_cache_service(
     return CacheService(redis_client)
 
 
+def get_rate_limiter(
+    redis_client: Annotated[Redis, Depends(get_redis_client)],
+) -> RateLimiter:
+    """Provide a Redis-backed rate limiter."""
+
+    return RateLimiter(redis_client)
+
+
+RateLimiterDependency = Annotated[
+    RateLimiter,
+    Depends(get_rate_limiter),
+]
+
+
 # Reusable database session dependency.
 DatabaseSession = Annotated[
     AsyncSession,
@@ -58,6 +77,7 @@ CacheDependency = Annotated[
     CacheService,
     Depends(get_cache_service),
 ]
+
 
 # ---------------------------------------------------------
 # Authentication dependencies
@@ -175,6 +195,44 @@ async def get_current_active_user(
         )
 
     return current_user
+
+
+async def enforce_authenticated_rate_limit(
+    current_user: Annotated[
+        User,
+        Depends(get_current_active_user),
+    ],
+    rate_limiter: RateLimiterDependency,
+) -> None:
+    """Enforce the per-user authenticated API rate limit."""
+
+    rate_limit_key = f"rate_limit:user:{current_user.id}"
+
+    try:
+        decision = await rate_limiter.check(
+            key=rate_limit_key,
+            limit=settings.rate_limit_per_second,
+            window_seconds=settings.rate_limit_window_seconds,
+        )
+    except RedisError:
+        logger.exception(
+            "Redis unavailable while checking authenticated API rate limit. "
+            "Allowing request because this limiter fails open."
+        )
+        return
+
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please try again later.",
+            headers={"Retry-After": str(decision.retry_after)},
+        )
+
+
+AuthenticatedRateLimitDependency = Annotated[
+    None,
+    Depends(enforce_authenticated_rate_limit),
+]
 
 
 async def get_current_organization_member(

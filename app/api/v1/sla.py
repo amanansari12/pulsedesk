@@ -14,7 +14,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import (
+    enforce_authenticated_rate_limit,
+    get_current_active_user,
+)
 from app.db.models import User
 from app.db.models.ticket import TicketPriority
 from app.db.session import get_db_session
@@ -25,7 +28,11 @@ from app.services.sla import SLAService
 # Router and shared dependencies
 # ---------------------------------------------------------
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[
+        Depends(enforce_authenticated_rate_limit),
+    ],
+)
 
 
 # Inject an asynchronous database session into the endpoint.

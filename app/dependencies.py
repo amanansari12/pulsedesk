@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
 from app.db.models.organization_member import OrganizationMember
+from app.db.models.user import User
 from app.repositories.organization_member import OrganizationMemberRepository
 
 

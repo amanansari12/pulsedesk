@@ -18,7 +18,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import CacheDependency, get_current_active_user
+from app.api.dependencies import (
+    CacheDependency,
+    enforce_authenticated_rate_limit,
+    get_current_active_user,
+)
 from app.db.models import User
 from app.db.session import get_db_session
 from app.schemas.tag import TagCreate, TagResponse
@@ -29,7 +33,11 @@ from app.services.ticket_tag import TicketTagService
 # Router and shared dependencies
 # ---------------------------------------------------------
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[
+        Depends(enforce_authenticated_rate_limit),
+    ],
+)
 
 
 # Reusable dependency for retrieving the asynchronous

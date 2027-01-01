@@ -27,6 +27,12 @@ class Settings(BaseSettings):
         "http://localhost:5173",
     ]
 
+    # Rate limiting configuration.
+    rate_limit_per_second: int = 20
+    login_rate_limit_attempts: int = 5
+    login_rate_limit_window_seconds: int = 60
+    rate_limit_window_seconds: int = 1
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

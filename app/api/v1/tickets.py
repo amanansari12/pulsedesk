@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
     CacheDependency,
+    enforce_authenticated_rate_limit,
     get_current_active_user,
     get_current_organization_member,
 )
@@ -52,7 +53,11 @@ from app.workers.dispatcher import TaskiqJobDispatcher
 # Router and shared dependencies
 # ---------------------------------------------------------
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[
+        Depends(enforce_authenticated_rate_limit),
+    ],
+)
 
 logger = logging.getLogger(__name__)
 
