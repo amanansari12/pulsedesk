@@ -50,7 +50,7 @@ DatabaseSession = Annotated[
 # Authentication dependencies
 # ---------------------------------------------------------
 
-# Extracts the Bearer token from the Authorization header.
+# //* HTTPBearer: Extracts the Bearer token from the Authorization header.
 # auto_error=False allows us to handle missing credentials ourselves.
 bearer_scheme = HTTPBearer(auto_error=False)
 

@@ -401,7 +401,7 @@ async def test_get_organization_members_success(
     membership_data: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify an organization member can retrieve the member list."""
+    """Verify an authorized ADMIN or AGENT can retrieve the member list."""
 
     client, _ = api_client
 
@@ -465,6 +465,45 @@ async def test_get_organization_members_returns_404_for_non_member(
     )
 
     assert response.status_code == 404
+    get_members_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_organization_members_returns_403_for_customer(
+    api_client: tuple[AsyncClient, AsyncMock],
+    organization_id: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a CUSTOMER cannot retrieve the complete organization member list."""
+
+    client, _ = api_client
+
+    get_members_mock = AsyncMock(
+        side_effect=ForbiddenError(
+            "Only administrators and agents can view organization members.",
+            code="INSUFFICIENT_PERMISSIONS",
+        )
+    )
+
+    monkeypatch.setattr(
+        OrganizationMemberService,
+        "get_organization_members",
+        get_members_mock,
+    )
+
+    response = await client.get(
+        f"/api/v1/organizations/{organization_id}/members",
+    )
+
+    assert response.status_code == 403
+
+    body = response.json()
+
+    assert body["error"]["code"] == "INSUFFICIENT_PERMISSIONS"
+    assert body["error"]["message"] == (
+        "Only administrators and agents can view organization members."
+    )
+
     get_members_mock.assert_awaited_once()
 
 

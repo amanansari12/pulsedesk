@@ -153,7 +153,7 @@ async def test_add_member_success(
 
     # Verify that the correct membership was passed to the repository.
     membership_repository.create.assert_awaited_once()
-    membership_argument = membership_repository.create.await_args.args[0]
+    membership_argument = membership_repository.create.await_args_list[0].args[0]
 
     assert membership_argument.organization_id == organization_id
     assert membership_argument.user_id == target_user_id
@@ -460,10 +460,18 @@ async def test_get_member_rejects_nonexistent_target(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor_role",
+    [
+        OrganizationRole.ADMIN,
+        OrganizationRole.AGENT,
+    ],
+)
 async def test_get_organization_members_success(
     service_dependencies: dict[str, Any],
+    actor_role: OrganizationRole,
 ) -> None:
-    """Retrieve all members of an organization for an authorized member."""
+    """Allow ADMIN and AGENT to retrieve all organization members."""
     service = service_dependencies["service"]
     membership_repository = service_dependencies["membership_repository"]
 
@@ -476,10 +484,10 @@ async def test_get_organization_members_success(
     ]
 
     membership_repository.get_by_user_and_organization = AsyncMock(
-        return_value=MagicMock(role=OrganizationRole.ADMIN)
+        return_value=MagicMock(role=actor_role),
     )
     membership_repository.get_all_by_organization = AsyncMock(
-        return_value=expected_members
+        return_value=expected_members,
     )
 
     result = await service.get_organization_members(
@@ -488,9 +496,35 @@ async def test_get_organization_members_success(
     )
 
     assert result == expected_members
+
+    membership_repository.get_by_user_and_organization.assert_awaited_once()
     membership_repository.get_all_by_organization.assert_awaited_once_with(
-        organization_id
+        organization_id,
     )
+
+
+@pytest.mark.asyncio
+async def test_get_organization_members_rejects_customer(
+    service_dependencies: dict[str, Any],
+) -> None:
+    """Prevent CUSTOMER members from retrieving the complete member list."""
+    service = service_dependencies["service"]
+    membership_repository = service_dependencies["membership_repository"]
+
+    membership_repository.get_by_user_and_organization = AsyncMock(
+        return_value=MagicMock(role=OrganizationRole.CUSTOMER),
+    )
+
+    with pytest.raises(ForbiddenError) as exc_info:
+        await service.get_organization_members(
+            actor_user_id=uuid4(),
+            organization_id=uuid4(),
+        )
+
+    assert exc_info.value.code == "INSUFFICIENT_PERMISSIONS"
+
+    # The repository must not retrieve the member list.
+    membership_repository.get_all_by_organization.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -501,7 +535,9 @@ async def test_get_organization_members_rejects_non_member(
     service = service_dependencies["service"]
     membership_repository = service_dependencies["membership_repository"]
 
-    membership_repository.get_by_user_and_organization = AsyncMock(return_value=None)
+    membership_repository.get_by_user_and_organization = AsyncMock(
+        return_value=None,
+    )
 
     with pytest.raises(NotFoundError) as exc_info:
         await service.get_organization_members(
@@ -510,6 +546,7 @@ async def test_get_organization_members_rejects_non_member(
         )
 
     assert exc_info.value.code == "ORGANIZATION_NOT_FOUND"
+
     membership_repository.get_all_by_organization.assert_not_awaited()
 
 

@@ -179,7 +179,11 @@ class OrganizationMemberService:
         actor_user_id: UUID,
         organization_id: UUID,
     ) -> list[OrganizationMember]:
-        """Retrieve all members belonging to an organization."""
+        """Retrieve all members belonging to an organization.
+
+        Only ADMIN and AGENT members can view the complete
+        organization membership list.
+        """
 
         actor_membership = (
             await self.membership_repository.get_by_user_and_organization(
@@ -188,10 +192,23 @@ class OrganizationMemberService:
             )
         )
 
+        # First, verify that the caller belongs to the organization.
         if actor_membership is None:
             raise NotFoundError(
                 "Organization not found.",
                 code="ORGANIZATION_NOT_FOUND",
+            )
+
+        # Only ADMIN and AGENT can view all organization members.
+        allowed_roles = {
+            OrganizationRole.ADMIN,
+            OrganizationRole.AGENT,
+        }
+
+        if actor_membership.role not in allowed_roles:
+            raise ForbiddenError(
+                "Only administrators and agents can view organization members.",
+                code="INSUFFICIENT_PERMISSIONS",
             )
 
         return await self.membership_repository.get_all_by_organization(
