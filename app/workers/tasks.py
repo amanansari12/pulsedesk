@@ -27,7 +27,8 @@ from app.db.models import (
     WebhookEndpoint,
 )
 from app.db.models.sla_breach import SLABreach
-from app.db.models.ticket import Ticket
+
+# from app.db.models.ticket import Ticket
 from app.db.models.ticket_event import TicketEvent
 from app.db.session import async_session_factory
 from app.repositories.sla_breach import SLABreachRepository

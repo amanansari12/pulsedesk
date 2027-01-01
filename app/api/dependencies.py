@@ -121,6 +121,18 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Step 6: Finish the read-only authentication transaction.
+    #
+    # SQLAlchemy automatically starts a transaction when the
+    # repository executes its SELECT query.
+    #
+    # We commit this read-only transaction here so that service
+    # methods can start their own transactions using session.begin().
+    #
+    # expire_on_commit=False in our session factory ensures that
+    # already-loaded User attributes remain accessible after commit.
+    await session.commit()
+
     return user
 
 
@@ -198,6 +210,10 @@ async def get_current_organization_member(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Organization not found.",
         )
+
+    # Finish the read-only authorization transaction.
+    # This allows the endpoint's service to start its own transaction.
+    await session.commit()
 
     # Return the membership record for further authorization checks.
     return membership
