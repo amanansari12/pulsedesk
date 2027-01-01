@@ -5,14 +5,17 @@ These tests exercise the real FastAPI organization routes using
 HTTPX AsyncClient and ASGITransport.
 
 The database session and service methods are mocked so that these
-tests focus on HTTP behaviour, dependency injection, request
+tests focus on HTTP behavior, dependency injection, request
 validation, response serialization, and exception handling.
 
 Organization and membership business logic is tested separately
 in the service-layer unit tests.
+
+The Redis-backed authenticated API rate limiter is also mocked
+through its FastAPI dependency.
 """
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -25,14 +28,51 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import get_current_active_user, get_rate_limiter
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.router import api_router
+from app.config import settings
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.models import OrganizationRole
 from app.db.session import get_db_session
 from app.services.organization import OrganizationService
 from app.services.organization_member import OrganizationMemberService
+
+
+def get_awaited_kwargs(mock: AsyncMock) -> Mapping[str, Any]:
+    """Return keyword arguments from an awaited mock call."""
+
+    awaited_call = mock.await_args
+    assert awaited_call is not None, "Expected the mock to have been awaited."
+    return awaited_call.kwargs
+
+
+# ---------------------------------------------------------
+# Rate limiter fixture
+# ---------------------------------------------------------
+
+
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """
+    Provide a mocked Redis-backed rate limiter.
+
+    Requests are allowed by default.
+    Individual tests can override the rate-limit decision.
+    """
+
+    limiter = AsyncMock(spec=RateLimiter)
+
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.rate_limit_per_second,
+        remaining=settings.rate_limit_per_second - 1,
+        retry_after=0,
+    )
+
+    return limiter
+
 
 # ---------------------------------------------------------
 # Test application and fixtures
@@ -40,12 +80,15 @@ from app.services.organization_member import OrganizationMemberService
 
 
 @pytest_asyncio.fixture
-async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
+async def api_client(
+    rate_limiter: AsyncMock,
+) -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
     """
     Create an isolated asynchronous API test client.
 
     The real API routes and exception handlers are registered.
-    Database and authentication dependencies are overridden.
+    Database, authentication, and rate-limiter dependencies
+    are overridden.
 
     Yields:
         tuple[AsyncClient, AsyncMock]:
@@ -54,12 +97,14 @@ async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
 
     app = FastAPI()
 
+    # Register production exception handlers and API routes.
     register_exception_handlers(app)
     app.include_router(api_router)
 
+    # Mock asynchronous database session.
     session = AsyncMock(spec=AsyncSession)
 
-    # A predictable authenticated user for organization requests.
+    # Provide a predictable authenticated user.
     current_user = SimpleNamespace(
         id=uuid4(),
         is_active=True,
@@ -73,9 +118,20 @@ async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
         """Provide a predictable authenticated active user."""
         return current_user
 
+    def override_get_rate_limiter() -> RateLimiter:
+        """Provide the mocked Redis-backed rate limiter."""
+        return cast(RateLimiter, rate_limiter)
+
+    # Register database dependency override.
     app.dependency_overrides[get_db_session] = override_get_db_session
+
+    # Register authentication dependency override.
     app.dependency_overrides[get_current_active_user] = override_get_current_active_user
 
+    # Register rate limiter dependency override.
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
+
+    # Create asynchronous HTTP client.
     transport = ASGITransport(app=app)
 
     try:
@@ -84,8 +140,15 @@ async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
             base_url="http://testserver",
         ) as client:
             yield client, session
+
     finally:
+        # Prevent dependency overrides from leaking between tests.
         app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------
+# Shared test data fixtures
+# ---------------------------------------------------------
 
 
 @pytest.fixture
@@ -184,12 +247,78 @@ async def test_create_organization_success(
 
     create_mock.assert_awaited_once()
 
-    received_user_id = create_mock.await_args_list[0].kwargs["user_id"]
-    received_data = create_mock.await_args_list[0].kwargs["organization_data"]
+    received_user_id = get_awaited_kwargs(create_mock)["user_id"]
+    received_data = get_awaited_kwargs(create_mock)["organization_data"]
 
     assert received_user_id is not None
     assert received_data.name == "PulseDesk Technologies"
     assert received_data.slug == "pulsedesk-technologies"
+
+
+@pytest.mark.asyncio
+async def test_create_organization_rate_limit_exceeded(
+    api_client: tuple[AsyncClient, AsyncMock],
+    rate_limiter: AsyncMock,
+    valid_organization_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify that organization creation is rejected when
+    the authenticated API rate limit is exceeded.
+    """
+
+    client, _ = api_client
+
+    # Simulate an exceeded rate limit.
+    rate_limiter.check.return_value = RateLimitDecision(
+        allowed=False,
+        limit=settings.rate_limit_per_second,
+        remaining=0,
+        retry_after=5,
+    )
+
+    # Organization service must not execute.
+    create_mock = AsyncMock()
+
+    monkeypatch.setattr(
+        OrganizationService,
+        "create_organization",
+        create_mock,
+    )
+
+    response = await client.post(
+        "/api/v1/organizations",
+        json=valid_organization_payload,
+    )
+
+    # Verify HTTP 429 response.
+    assert response.status_code == 429
+
+    assert response.json() == {
+        "error": {
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": "Too many requests. Please try again later.",
+        }
+    }
+
+    # Verify Retry-After header.
+    assert response.headers["retry-after"] == "5"
+
+    # Verify the rate limiter was invoked.
+    rate_limiter.check.assert_awaited_once()
+
+    rate_limit_arguments = get_awaited_kwargs(rate_limiter.check)
+
+    assert rate_limit_arguments["key"].startswith("rate_limit:user:")
+
+    assert rate_limit_arguments["limit"] == (settings.rate_limit_per_second)
+
+    assert rate_limit_arguments["window_seconds"] == (
+        settings.rate_limit_window_seconds
+    )
+
+    # Organization creation must not execute after HTTP 429.
+    create_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -206,7 +335,7 @@ async def test_create_organization_rejects_duplicate_slug(
         side_effect=ConflictError(
             "An organization with this slug already exists.",
             code="ORGANIZATION_SLUG_ALREADY_EXISTS",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -290,7 +419,7 @@ async def test_get_user_organizations_success(
 
     get_organizations_mock.assert_awaited_once()
 
-    assert get_organizations_mock.await_args_list[0].kwargs["user_id"] is not None
+    assert get_awaited_kwargs(get_organizations_mock)["user_id"] is not None
 
 
 @pytest.mark.asyncio
@@ -352,9 +481,11 @@ async def test_get_organization_success(
     assert response.json()["id"] == str(organization_id)
     assert response.json()["name"] == "PulseDesk Technologies"
 
-    get_organization_mock.assert_awaited_once_with(
-        user_id=get_organization_mock.await_args_list[0].kwargs["user_id"],
-        organization_id=organization_id,
+    get_organization_mock.assert_awaited_once()
+
+    assert get_awaited_kwargs(get_organization_mock)["user_id"] is not None
+    assert (
+        get_awaited_kwargs(get_organization_mock)["organization_id"] == organization_id
     )
 
 
@@ -372,7 +503,7 @@ async def test_get_organization_returns_404_for_non_member(
         side_effect=NotFoundError(
             "Organization not found.",
             code="ORGANIZATION_NOT_FOUND",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -431,10 +562,9 @@ async def test_get_organization_members_success(
 
     get_members_mock.assert_awaited_once()
 
-    assert (
-        get_members_mock.await_args_list[0].kwargs["organization_id"] == organization_id
-    )
-    assert get_members_mock.await_args_list[0].kwargs["actor_user_id"] is not None
+    assert get_awaited_kwargs(get_members_mock)["organization_id"] == organization_id
+
+    assert get_awaited_kwargs(get_members_mock)["actor_user_id"] is not None
 
 
 @pytest.mark.asyncio
@@ -451,7 +581,7 @@ async def test_get_organization_members_returns_404_for_non_member(
         side_effect=NotFoundError(
             "Organization not found.",
             code="ORGANIZATION_NOT_FOUND",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -482,7 +612,7 @@ async def test_get_organization_members_returns_403_for_customer(
         side_effect=ForbiddenError(
             "Only administrators and agents can view organization members.",
             code="INSUFFICIENT_PERMISSIONS",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -551,7 +681,7 @@ async def test_add_organization_member_success(
 
     add_member_mock.assert_awaited_once()
 
-    received_arguments = add_member_mock.await_args_list[0].kwargs
+    received_arguments = get_awaited_kwargs(add_member_mock)
 
     assert received_arguments["organization_id"] == organization_id
     assert received_arguments["email"] == "agent@example.com"
@@ -573,7 +703,7 @@ async def test_add_organization_member_rejects_non_admin(
         side_effect=ForbiddenError(
             "Only organization administrators can add members.",
             code="ORGANIZATION_ADMIN_REQUIRED",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -608,7 +738,7 @@ async def test_add_organization_member_rejects_duplicate_membership(
         side_effect=ConflictError(
             "User is already a member of this organization.",
             code="ORGANIZATION_MEMBER_ALREADY_EXISTS",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -687,7 +817,7 @@ async def test_update_organization_member_role_success(
     )
 
     response = await client.patch(
-        (f"/api/v1/organizations/{organization_id}/members/{member_user_id}"),
+        f"/api/v1/organizations/{organization_id}/members/{member_user_id}",
         json={"role": "agent"},
     )
 
@@ -701,7 +831,7 @@ async def test_update_organization_member_role_success(
 
     update_role_mock.assert_awaited_once()
 
-    received_arguments = update_role_mock.await_args_list[0].kwargs
+    received_arguments = get_awaited_kwargs(update_role_mock)
 
     assert received_arguments["organization_id"] == organization_id
     assert received_arguments["user_id"] == member_user_id
@@ -724,7 +854,7 @@ async def test_update_organization_member_role_rejects_non_admin(
         side_effect=ForbiddenError(
             "Only organization administrators can update member roles.",
             code="ORGANIZATION_ADMIN_REQUIRED",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -734,7 +864,7 @@ async def test_update_organization_member_role_rejects_non_admin(
     )
 
     response = await client.patch(
-        (f"/api/v1/organizations/{organization_id}/members/{member_user_id}"),
+        f"/api/v1/organizations/{organization_id}/members/{member_user_id}",
         json={"role": "agent"},
     )
 
@@ -762,7 +892,7 @@ async def test_update_organization_member_role_rejects_invalid_role(
     )
 
     response = await client.patch(
-        (f"/api/v1/organizations/{organization_id}/members/{member_user_id}"),
+        f"/api/v1/organizations/{organization_id}/members/{member_user_id}",
         json={"role": "superadmin"},
     )
 
@@ -785,7 +915,7 @@ async def test_update_organization_member_role_rejects_last_admin_demotion(
         side_effect=ConflictError(
             "The last organization administrator cannot be demoted.",
             code="LAST_ORGANIZATION_ADMIN",
-        )
+        ),
     )
 
     monkeypatch.setattr(
@@ -795,7 +925,7 @@ async def test_update_organization_member_role_rejects_last_admin_demotion(
     )
 
     response = await client.patch(
-        (f"/api/v1/organizations/{organization_id}/members/{member_user_id}"),
+        f"/api/v1/organizations/{organization_id}/members/{member_user_id}",
         json={"role": "agent"},
     )
 

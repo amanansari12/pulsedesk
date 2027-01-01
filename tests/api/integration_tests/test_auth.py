@@ -4,12 +4,15 @@ Asynchronous API integration tests for authentication endpoints.
 These tests exercise the real FastAPI authentication routes using
 HTTPX AsyncClient and ASGITransport.
 
-AuthService methods are mocked to isolate API behaviour from database
+AuthService methods are mocked to isolate API behavior from database
 and business logic, which are covered by service-layer unit tests.
+
+The login rate limiter is mocked through its FastAPI dependency so
+these tests do not require a running Redis instance.
 """
 
-from collections.abc import AsyncGenerator
-from typing import cast
+from collections.abc import AsyncGenerator, Mapping
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,12 +21,55 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_rate_limiter
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.router import api_router
+from app.config import settings
 from app.core.exceptions import ConflictError, UnauthorizedError
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.session import get_db_session
 from app.schemas.auth import TokenResponse
 from app.services.auth import AuthService
+
+# ---------------------------------------------------------
+# AsyncMock typing helper
+# ---------------------------------------------------------
+
+
+def get_awaited_args(mock: AsyncMock) -> tuple[Any, ...]:
+    """Return positional arguments from an awaited mock call."""
+
+    awaited_call = mock.await_args
+    assert awaited_call is not None, "Expected the mock to have been awaited."
+    return awaited_call.args
+
+
+def get_awaited_kwargs(mock: AsyncMock) -> Mapping[str, Any]:
+    """Return keyword arguments from an awaited mock call."""
+
+    awaited_call = mock.await_args
+    assert awaited_call is not None, "Expected the mock to have been awaited."
+    return awaited_call.kwargs
+
+
+# ---------------------------------------------------------
+# Rate limiter fixture
+# ---------------------------------------------------------
+
+
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """Provide a mocked login rate limiter that allows requests by default."""
+
+    limiter = AsyncMock(spec=RateLimiter)
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.login_rate_limit_attempts,
+        remaining=settings.login_rate_limit_attempts - 1,
+        retry_after=0,
+    )
+    return limiter
+
 
 # ---------------------------------------------------------
 # Test application and fixtures
@@ -31,12 +77,14 @@ from app.services.auth import AuthService
 
 
 @pytest_asyncio.fixture
-async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
+async def api_client(
+    rate_limiter: AsyncMock,
+) -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
     """
     Create an isolated asynchronous API test client.
 
     The real authentication router and exception handlers are registered.
-    The database dependency is overridden with a mocked session.
+    The database and rate-limiter dependencies are overridden.
 
     This avoids connecting to PostgreSQL or starting Redis and Taskiq.
 
@@ -45,40 +93,33 @@ async def api_client() -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
             The asynchronous HTTP client and mocked database session.
     """
 
-    # Create an isolated application without the production lifespan.
     app = FastAPI()
 
-    # Register production exception handlers and API routes.
     register_exception_handlers(app)
     app.include_router(api_router)
 
-    # Create a mocked asynchronous database session.
     session = AsyncMock(spec=AsyncSession)
 
     async def override_get_db_session() -> AsyncGenerator[AsyncSession]:
-        """
-        Provide the mocked database session to API dependencies.
-
-        Cast the mock to AsyncSession at the dependency boundary because
-        AsyncMock is a test double rather than a real database session.
-        """
+        """Provide the mocked database session to API dependencies."""
         yield cast(AsyncSession, session)
 
-    # Replace the real database dependency for this test application.
-    app.dependency_overrides[get_db_session] = override_get_db_session
+    def override_get_rate_limiter() -> RateLimiter:
+        """Provide the mocked Redis-backed rate limiter."""
+        return cast(RateLimiter, rate_limiter)
 
-    # ASGITransport sends requests directly to the FastAPI application.
+    app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
+
     transport = ASGITransport(app=app)
 
     try:
-        # Use AsyncClient so all HTTP requests are awaited.
         async with AsyncClient(
             transport=transport,
             base_url="http://testserver",
         ) as client:
             yield client, session
     finally:
-        # Always remove dependency overrides after the test finishes.
         app.dependency_overrides.clear()
 
 
@@ -156,8 +197,7 @@ async def test_register_success(
 
     register_mock.assert_awaited_once()
 
-    # Read the validated request schema passed to the service.
-    received_user_data = register_mock.await_args_list[0].args[0]
+    received_user_data = get_awaited_args(register_mock)[0]
 
     assert str(received_user_data.email) == "aman@example.com"
     assert received_user_data.password == "StrongPassword123"
@@ -232,11 +272,12 @@ async def test_register_rejects_invalid_request_data(
 @pytest.mark.asyncio
 async def test_login_success(
     api_client: tuple[AsyncClient, AsyncMock],
+    rate_limiter: AsyncMock,
     token_response: TokenResponse,
     valid_login_payload: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify successful login and token response."""
+    """Verify successful login, rate-limit check, and token response."""
 
     client, _ = api_client
 
@@ -255,10 +296,17 @@ async def test_login_success(
         "token_type": "bearer",
     }
 
+    rate_limiter.check.assert_awaited_once()
+    rate_limit_kwargs = get_awaited_kwargs(rate_limiter.check)
+    assert rate_limit_kwargs["key"].startswith("rate_limit:login:")
+    assert rate_limit_kwargs["limit"] == settings.login_rate_limit_attempts
+    assert rate_limit_kwargs["window_seconds"] == (
+        settings.login_rate_limit_window_seconds
+    )
+
     login_mock.assert_awaited_once()
 
-    # Verify the validated login schema passed to AuthService.
-    credentials = login_mock.await_args_list[0].args[0]
+    credentials = get_awaited_args(login_mock)[0]
 
     assert str(credentials.email) == "aman@example.com"
     assert credentials.password == "StrongPassword123"

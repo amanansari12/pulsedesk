@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import RateLimiterDependency, enforce_authenticated_rate_limit
+from app.api.dependencies import RateLimiterDependency
 from app.config import settings
 from app.db.session import get_db_session
 from app.schemas.auth import LoginRequest, LogoutRequest, RefreshRequest, TokenResponse
@@ -21,11 +21,7 @@ from app.services.auth import AuthService
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(
-    dependencies=[
-        Depends(enforce_authenticated_rate_limit),
-    ],
-)
+router = APIRouter()
 
 
 # Database session dependency.

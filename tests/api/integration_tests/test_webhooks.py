@@ -4,9 +4,12 @@ Integration tests for the webhook API.
 These tests exercise the real FastAPI webhook routes using HTTPX
 AsyncClient and ASGITransport.
 
-WebhookService methods are mocked to isolate API behaviour from
+WebhookService methods are mocked to isolate API behavior from
 database operations and business logic, which are tested separately
 at the service layer.
+
+The authenticated Redis-backed rate limiter is also tested
+through its FastAPI dependency.
 """
 
 from collections.abc import AsyncGenerator
@@ -23,9 +26,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.api.v1.webhooks as webhooks_api
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import get_current_active_user, get_rate_limiter
 from app.api.exception_handlers import register_exception_handlers
+from app.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.models import User
 from app.db.session import get_db_session
 
@@ -43,22 +48,54 @@ BASE_URL = f"/api/v1/organizations/{ORGANIZATION_ID}/webhooks"
 
 
 # ---------------------------------------------------------
+# Rate limiter fixture
+# ---------------------------------------------------------
+
+
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """
+    Provide a mocked Redis-backed rate limiter.
+
+    Requests are allowed by default. Individual tests can
+    override the decision to simulate an exceeded rate limit.
+    """
+
+    limiter = AsyncMock(spec=RateLimiter)
+
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.rate_limit_per_second,
+        remaining=settings.rate_limit_per_second - 1,
+        retry_after=0,
+    )
+
+    return limiter
+
+
+# ---------------------------------------------------------
 # Test application and fixtures
 # ---------------------------------------------------------
 
 
 @pytest_asyncio.fixture
 async def api_client(
+    rate_limiter: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
     """
     Create an isolated asynchronous API test client.
 
     The real webhook router and exception handlers are registered.
-    Authentication and database dependencies are overridden.
+    Authentication, database, and rate-limiter dependencies are
+    overridden.
 
     WebhookService is replaced with an AsyncMock-backed instance
     so these tests do not require external infrastructure.
+
+    Yields:
+        tuple[AsyncClient, AsyncMock]:
+            The HTTP client and mocked webhook service.
     """
 
     app = FastAPI()
@@ -90,8 +127,11 @@ async def api_client(
         """Provide the mocked session to API dependencies."""
         yield cast(AsyncSession, session)
 
-    # Replace the WebhookService constructor with a factory that
-    # returns one shared mock service for each request.
+    def override_get_rate_limiter() -> RateLimiter:
+        """Return the mocked rate limiter."""
+        return cast(RateLimiter, rate_limiter)
+
+    # Replace WebhookService with a mock-backed instance.
     webhook_service = AsyncMock()
 
     monkeypatch.setattr(
@@ -100,8 +140,12 @@ async def api_client(
         lambda session, job_dispatcher: webhook_service,
     )
 
+    # Register dependency overrides.
     app.dependency_overrides[get_current_active_user] = override_current_user
+
     app.dependency_overrides[get_db_session] = override_database_session
+
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
 
     transport = ASGITransport(app=app)
 
@@ -111,6 +155,7 @@ async def api_client(
             base_url="http://testserver",
         ) as client:
             yield client, webhook_service
+
     finally:
         app.dependency_overrides.clear()
 
@@ -166,6 +211,53 @@ def valid_webhook_payload() -> dict[str, object]:
             "ticket.resolved",
         ],
     }
+
+
+# ---------------------------------------------------------
+# Authenticated rate limiting
+# ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_webhook_request_returns_429_when_rate_limit_exceeded(
+    api_client: tuple[AsyncClient, AsyncMock],
+    rate_limiter: AsyncMock,
+) -> None:
+    """
+    Verify that webhook requests are rejected when the
+    authenticated API rate limit has been exceeded.
+    """
+
+    client, webhook_service = api_client
+
+    rate_limiter.check.return_value = RateLimitDecision(
+        allowed=False,
+        limit=settings.rate_limit_per_second,
+        remaining=0,
+        retry_after=5,
+    )
+
+    response = await client.get(BASE_URL)
+
+    assert response.status_code == 429
+
+    assert response.json() == {
+        "error": {
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": "Too many requests. Please try again later.",
+        }
+    }
+
+    assert response.headers["retry-after"] == "5"
+
+    rate_limiter.check.assert_awaited_once_with(
+        key=f"rate_limit:user:{USER_ID}",
+        limit=settings.rate_limit_per_second,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+    # The endpoint service must not run after rate-limit rejection.
+    webhook_service.get_webhooks.assert_not_awaited()
 
 
 # ---------------------------------------------------------

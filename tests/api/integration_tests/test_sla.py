@@ -5,10 +5,11 @@ These tests verify:
 - Retrieving all SLA policies for an organization.
 - Partially updating an SLA policy.
 - Correct handling of invalid request data.
+- Authenticated API rate limiting.
 - Correct delegation from API endpoints to SLAService.
 
-Authentication and database dependencies are overridden to keep
-these tests independent of external infrastructure.
+Authentication, database, and rate-limiter dependencies are overridden
+so these tests do not require external infrastructure.
 """
 
 from collections.abc import AsyncGenerator
@@ -24,8 +25,11 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_active_user
+from app.api.dependencies import get_current_active_user, get_rate_limiter
+from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.sla import router as sla_router
+from app.config import settings
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.models import User
 from app.db.models.ticket import TicketPriority
 from app.db.session import get_db_session
@@ -67,17 +71,34 @@ def create_policy(
     )
 
 
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """Provide a mocked rate limiter that allows requests by default."""
+
+    limiter = AsyncMock(spec=RateLimiter)
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.rate_limit_per_second,
+        remaining=settings.rate_limit_per_second - 1,
+        retry_after=0,
+    )
+    return limiter
+
+
 @pytest_asyncio.fixture
-async def api_client() -> AsyncGenerator[AsyncClient]:
+async def api_client(
+    rate_limiter: AsyncMock,
+) -> AsyncGenerator[AsyncClient]:
     """
     Create an isolated FastAPI application for SLA API tests.
 
-    Authentication and database dependencies are overridden.
-    The actual SLA router is included so requests pass through
-    FastAPI's routing and request-validation mechanisms.
+    Authentication, database, and rate-limiter dependencies are
+    overridden. The actual SLA router and production exception
+    handlers remain active.
     """
 
     app = FastAPI()
+    register_exception_handlers(app)
 
     # Mock database session. Service methods are mocked in each test.
     session = AsyncMock(spec=AsyncSession)
@@ -99,11 +120,14 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         """Provide the authenticated test user."""
         return current_user
 
-    # Override dependencies without changing production code.
+    def override_get_rate_limiter() -> RateLimiter:
+        """Provide the mocked rate limiter."""
+        return cast(RateLimiter, rate_limiter)
+
     app.dependency_overrides[get_db_session] = override_get_db_session
     app.dependency_overrides[get_current_active_user] = override_get_current_active_user
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
 
-    # Register the actual SLA API router.
     app.include_router(
         sla_router,
         prefix="/organizations",
@@ -118,7 +142,6 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         ) as client:
             yield client
     finally:
-        # Avoid dependency overrides leaking into other tests.
         app.dependency_overrides.clear()
 
 
@@ -127,9 +150,7 @@ async def test_get_sla_policies(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that the GET endpoint returns all organization SLA policies.
-    """
+    """Verify that the GET endpoint returns all organization SLA policies."""
 
     policies = [
         create_policy(
@@ -146,7 +167,6 @@ async def test_get_sla_policies(
         ),
     ]
 
-    # Mock the service method called by the GET endpoint.
     get_policies_mock = AsyncMock(return_value=policies)
 
     monkeypatch.setattr(
@@ -164,11 +184,9 @@ async def test_get_sla_policies(
     response_data = response.json()
 
     assert len(response_data) == 2
-
     assert response_data[0]["priority"] == TicketPriority.HIGH.value
     assert response_data[0]["first_response_minutes"] == 30
     assert response_data[0]["resolution_minutes"] == 240
-
     assert response_data[1]["priority"] == TicketPriority.NORMAL.value
     assert response_data[1]["first_response_minutes"] == 120
     assert response_data[1]["resolution_minutes"] == 1440
@@ -180,13 +198,54 @@ async def test_get_sla_policies(
 
 
 @pytest.mark.asyncio
+async def test_get_sla_policies_rate_limit_exceeded(
+    api_client: AsyncClient,
+    rate_limiter: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify that SLA requests are rejected after the rate limit is exceeded."""
+
+    rate_limiter.check.return_value = RateLimitDecision(
+        allowed=False,
+        limit=settings.rate_limit_per_second,
+        remaining=0,
+        retry_after=5,
+    )
+
+    get_policies_mock = AsyncMock()
+    monkeypatch.setattr(
+        SLAService,
+        "get_sla_policies",
+        get_policies_mock,
+    )
+
+    response = await api_client.get(
+        f"/organizations/{ORGANIZATION_ID}/sla-policies",
+    )
+
+    assert response.status_code == 429
+    assert response.json() == {
+        "error": {
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": "Too many requests. Please try again later.",
+        }
+    }
+    assert response.headers["retry-after"] == "5"
+
+    rate_limiter.check.assert_awaited_once_with(
+        key=f"rate_limit:user:{USER_ID}",
+        limit=settings.rate_limit_per_second,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+    get_policies_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_update_sla_policy_with_both_fields(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that the PATCH endpoint updates both SLA policy fields.
-    """
+    """Verify that the PATCH endpoint updates both SLA policy fields."""
 
     updated_policy = create_policy(
         policy_id=HIGH_POLICY_ID,
@@ -204,7 +263,7 @@ async def test_update_sla_policy_with_both_fields(
     )
 
     response = await api_client.patch(
-        (f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}"),
+        f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}",
         json={
             "first_response_minutes": 45,
             "resolution_minutes": 300,
@@ -220,25 +279,15 @@ async def test_update_sla_policy_with_both_fields(
     assert response_data["resolution_minutes"] == 300
 
     update_policy_mock.assert_awaited_once()
-
-    # Retrieve the arguments passed to the awaited mock.
     await_call = update_policy_mock.await_args
-
-    # Ensure the mock was actually awaited before accessing its arguments.
     assert await_call is not None
 
-    # Extract the keyword arguments.
     call_kwargs = await_call.kwargs
 
     assert call_kwargs["actor_user_id"] == USER_ID
     assert call_kwargs["organization_id"] == ORGANIZATION_ID
     assert call_kwargs["priority"] == TicketPriority.HIGH
-
-    assert isinstance(
-        call_kwargs["policy_data"],
-        SLAPolicyUpdate,
-    )
-
+    assert isinstance(call_kwargs["policy_data"], SLAPolicyUpdate)
     assert call_kwargs["policy_data"].first_response_minutes == 45
     assert call_kwargs["policy_data"].resolution_minutes == 300
 
@@ -248,12 +297,7 @@ async def test_update_sla_policy_with_one_field(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that PATCH accepts a request containing only one field.
-
-    The service is responsible for preserving the field that was
-    not included in the request.
-    """
+    """Verify that PATCH accepts a request containing only one field."""
 
     updated_policy = create_policy(
         policy_id=HIGH_POLICY_ID,
@@ -271,10 +315,8 @@ async def test_update_sla_policy_with_one_field(
     )
 
     response = await api_client.patch(
-        (f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}"),
-        json={
-            "first_response_minutes": 60,
-        },
+        f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}",
+        json={"first_response_minutes": 60},
     )
 
     assert response.status_code == 200
@@ -285,9 +327,7 @@ async def test_update_sla_policy_with_one_field(
     assert response_data["resolution_minutes"] == 240
 
     update_policy_mock.assert_awaited_once()
-
     await_call = update_policy_mock.await_args
-
     assert await_call is not None
 
     policy_data = await_call.kwargs["policy_data"]
@@ -301,12 +341,7 @@ async def test_update_sla_policy_rejects_invalid_priority(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that an unsupported ticket priority returns HTTP 422.
-
-    FastAPI validates the TicketPriority path parameter before
-    executing the endpoint.
-    """
+    """Verify that an unsupported ticket priority returns HTTP 422."""
 
     update_policy_mock = AsyncMock()
 
@@ -318,14 +353,10 @@ async def test_update_sla_policy_rejects_invalid_priority(
 
     response = await api_client.patch(
         f"/organizations/{ORGANIZATION_ID}/sla-policies/urgent",
-        json={
-            "first_response_minutes": 45,
-        },
+        json={"first_response_minutes": 45},
     )
 
     assert response.status_code == 422
-
-    # The endpoint must not execute when path validation fails.
     update_policy_mock.assert_not_awaited()
 
 
@@ -334,11 +365,7 @@ async def test_update_sla_policy_rejects_empty_body(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that PATCH rejects an empty JSON object.
-
-    SLAPolicyUpdate requires at least one field to be provided.
-    """
+    """Verify that PATCH rejects an empty JSON object."""
 
     update_policy_mock = AsyncMock()
 
@@ -349,12 +376,11 @@ async def test_update_sla_policy_rejects_empty_body(
     )
 
     response = await api_client.patch(
-        (f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}"),
+        f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}",
         json={},
     )
 
     assert response.status_code == 422
-
     update_policy_mock.assert_not_awaited()
 
 
@@ -363,9 +389,7 @@ async def test_update_sla_policy_rejects_zero_minutes(
     api_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Verify that SLA durations must be positive integers.
-    """
+    """Verify that SLA durations must be positive integers."""
 
     update_policy_mock = AsyncMock()
 
@@ -376,12 +400,9 @@ async def test_update_sla_policy_rejects_zero_minutes(
     )
 
     response = await api_client.patch(
-        (f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}"),
-        json={
-            "first_response_minutes": 0,
-        },
+        f"/organizations/{ORGANIZATION_ID}/sla-policies/{TicketPriority.HIGH.value}",
+        json={"first_response_minutes": 0},
     )
 
     assert response.status_code == 422
-
     update_policy_mock.assert_not_awaited()

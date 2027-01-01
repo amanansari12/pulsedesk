@@ -2,7 +2,8 @@
 Integration tests for ticket API endpoints.
 
 These tests verify HTTP routing, request validation,
-response serialization, and delegation to TicketService.
+response serialization, dependency injection, rate limiting,
+and delegation to TicketService.
 
 TicketService is mocked so the tests do not require
 external database or Redis infrastructure.
@@ -24,9 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import (
     get_current_active_user,
     get_current_organization_member,
+    get_rate_limiter,
     get_redis_client,
 )
+from app.api.exception_handlers import register_exception_handlers
 from app.api.v1 import tickets as ticket_api
+from app.config import settings
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.models import (
     OrganizationMember,
     OrganizationRole,
@@ -42,6 +47,11 @@ USER_ID = UUID("11111111-1111-1111-1111-111111111111")
 ORGANIZATION_ID = UUID("22222222-2222-2222-2222-222222222222")
 TICKET_ID = UUID("33333333-3333-3333-3333-333333333333")
 ASSIGNEE_ID = UUID("44444444-4444-4444-4444-444444444444")
+
+
+# ---------------------------------------------------------
+# Test data factories
+# ---------------------------------------------------------
 
 
 def create_ticket_object() -> SimpleNamespace:
@@ -88,17 +98,55 @@ def create_ticket_event_object() -> SimpleNamespace:
     )
 
 
+# ---------------------------------------------------------
+# Rate limiter fixture
+# ---------------------------------------------------------
+
+
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """
+    Provide a mocked Redis-backed rate limiter.
+
+    Requests are allowed by default. Individual tests can
+    override the decision to simulate an exceeded rate limit.
+    """
+
+    limiter = AsyncMock(spec=RateLimiter)
+
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.rate_limit_per_second,
+        remaining=settings.rate_limit_per_second - 1,
+        retry_after=0,
+    )
+
+    return limiter
+
+
+# ---------------------------------------------------------
+# API client fixture
+# ---------------------------------------------------------
+
+
 @pytest_asyncio.fixture
-async def api_client() -> AsyncGenerator[AsyncClient]:
+async def api_client(
+    rate_limiter: AsyncMock,
+) -> AsyncGenerator[AsyncClient]:
     """
     Create an isolated FastAPI application for ticket API tests.
 
     Authentication, organization membership, database session,
-    and Redis dependencies are overridden. The actual ticket API
-    router and request validation remain active.
+    Redis, and rate limiter dependencies are overridden.
+
+    The actual ticket API router, request validation, and
+    production exception handlers remain active.
     """
 
     app = FastAPI()
+
+    # Register the same exception handlers as the production app.
+    register_exception_handlers(app)
 
     user = cast(
         User,
@@ -139,12 +187,26 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
         """Return the mocked asynchronous Redis client."""
         return redis_client
 
+    def override_get_rate_limiter() -> RateLimiter:
+        """Return the mocked rate limiter."""
+        return cast(RateLimiter, rate_limiter)
+
+    # Override authentication.
     app.dependency_overrides[get_current_active_user] = override_current_active_user
+
+    # Override organization membership.
     app.dependency_overrides[get_current_organization_member] = (
         override_get_current_organization_member
     )
+
+    # Override database access.
     app.dependency_overrides[get_db_session] = override_get_db_session
+
+    # Override Redis access used by the cache service.
     app.dependency_overrides[get_redis_client] = override_get_redis_client
+
+    # Override the rate limiter used by the router dependency.
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
 
     app.include_router(
         ticket_api.router,
@@ -159,8 +221,14 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
             base_url="http://testserver",
         ) as client:
             yield client
+
     finally:
         app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------
+# Ticket service mock factory
+# ---------------------------------------------------------
 
 
 def configure_ticket_service(
@@ -253,6 +321,57 @@ async def test_create_ticket_rejects_invalid_request(
 
     assert response.status_code == 422
     service.create_ticket.assert_not_awaited()
+
+
+# ---------------------------------------------------------
+# Authenticated rate limiting tests
+# ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_tickets_returns_429_when_rate_limit_exceeded(
+    api_client: AsyncClient,
+    rate_limiter: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify that an authenticated request is rejected after
+    exceeding the configured API rate limit.
+    """
+
+    # Configure the rate limiter to reject the request.
+    rate_limiter.check.return_value = RateLimitDecision(
+        allowed=False,
+        limit=settings.rate_limit_per_second,
+        remaining=0,
+        retry_after=5,
+    )
+
+    service = configure_ticket_service(monkeypatch)
+
+    response = await api_client.get(
+        f"/organizations/{ORGANIZATION_ID}/tickets",
+    )
+
+    assert response.status_code == 429
+
+    assert response.json() == {
+        "error": {
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": "Too many requests. Please try again later.",
+        }
+    }
+
+    assert response.headers["retry-after"] == "5"
+
+    rate_limiter.check.assert_awaited_once_with(
+        key=f"rate_limit:user:{USER_ID}",
+        limit=settings.rate_limit_per_second,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+    # The endpoint must not execute after the rate limit is exceeded.
+    service.get_tickets.assert_not_awaited()
 
 
 # ---------------------------------------------------------

@@ -4,12 +4,12 @@ Asynchronous API integration tests for ticket comment endpoints.
 These tests exercise the real FastAPI comment routes using HTTPX
 AsyncClient and ASGITransport.
 
-TicketCommentService methods are mocked to isolate API behaviour
+TicketCommentService methods are mocked to isolate API behavior
 from database operations and business logic, which are covered
 by service-layer unit tests.
 
-Database, authentication, and cache dependencies are overridden
-to avoid requiring PostgreSQL, Redis, or Taskiq during API tests.
+Database, authentication, cache, and rate-limiter dependencies
+are overridden to avoid requiring external infrastructure.
 """
 
 from collections.abc import AsyncGenerator
@@ -29,16 +29,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import (
     get_cache_service,
     get_current_active_user,
+    get_rate_limiter,
 )
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.comments import router as comments_router
+from app.config import settings
 from app.core.exceptions import NotFoundError
+from app.core.rate_limiter import RateLimitDecision, RateLimiter
 from app.db.models import User
 from app.db.session import get_db_session
 from app.schemas.ticket_comment import TicketCommentResponse
 from app.services.cache import CacheService
 from app.services.ticket_comment import TicketCommentService
-
 
 # ---------------------------------------------------------
 # Test constants
@@ -51,20 +53,48 @@ COMMENT_ID = UUID("44444444-4444-4444-4444-444444444444")
 
 
 # ---------------------------------------------------------
+# Rate limiter fixture
+# ---------------------------------------------------------
+
+
+@pytest.fixture
+def rate_limiter() -> AsyncMock:
+    """
+    Provide a mocked Redis-backed rate limiter.
+
+    Requests are allowed by default.
+    Individual tests can configure rate-limit decisions.
+    """
+
+    limiter = AsyncMock(spec=RateLimiter)
+
+    limiter.check.return_value = RateLimitDecision(
+        allowed=True,
+        limit=settings.rate_limit_per_second,
+        remaining=settings.rate_limit_per_second - 1,
+        retry_after=0,
+    )
+
+    return limiter
+
+
+# ---------------------------------------------------------
 # Test application and fixtures
 # ---------------------------------------------------------
 
 
 @pytest_asyncio.fixture
-async def api_client() -> AsyncGenerator[AsyncClient]:
+async def api_client(
+    rate_limiter: AsyncMock,
+) -> AsyncGenerator[AsyncClient]:
     """
     Create an isolated asynchronous API test client.
 
     The actual comments router and production exception handlers
     are registered.
 
-    Database, authentication, and cache dependencies are overridden
-    so tests do not require external infrastructure.
+    Database, authentication, cache, and rate-limiter dependencies
+    are overridden so tests do not require external infrastructure.
 
     Yields:
         AsyncClient: HTTP client used to send requests to FastAPI.
@@ -86,7 +116,6 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     # Database dependency override
     # -----------------------------------------------------
 
-    # Create a mocked asynchronous database session.
     session = AsyncMock(spec=AsyncSession)
 
     async def override_get_db_session() -> AsyncGenerator[AsyncSession]:
@@ -97,7 +126,6 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     # Authentication dependency override
     # -----------------------------------------------------
 
-    # Provide a predictable authenticated user.
     current_user = cast(
         User,
         SimpleNamespace(
@@ -114,9 +142,6 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     # Redis and cache dependency override
     # -----------------------------------------------------
 
-    # Keep the object typed as AsyncMock while configuring it.
-    # Casting it to Redis here would cause Pylance to interpret
-    # methods such as get() as real Redis methods.
     redis_mock = AsyncMock(spec=Redis)
 
     # Simulate a cache miss.
@@ -128,13 +153,21 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
     # Simulate successful organization cache-version increments.
     redis_mock.incr.return_value = 1
 
-    # Provide a CacheService backed by mocked Redis.
     def override_get_cache_service() -> CacheService:
         """Return a cache service using the mocked Redis client."""
 
         return CacheService(
             cast(Redis, redis_mock),
         )
+
+    # -----------------------------------------------------
+    # Rate limiter dependency override
+    # -----------------------------------------------------
+
+    def override_get_rate_limiter() -> RateLimiter:
+        """Return the mocked rate limiter."""
+
+        return cast(RateLimiter, rate_limiter)
 
     # -----------------------------------------------------
     # Register dependency overrides
@@ -146,12 +179,12 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
 
     app.dependency_overrides[get_cache_service] = override_get_cache_service
 
+    app.dependency_overrides[get_rate_limiter] = override_get_rate_limiter
+
     # -----------------------------------------------------
     # Create asynchronous HTTP client
     # -----------------------------------------------------
 
-    # ASGITransport sends requests directly to the FastAPI app.
-    # It does not automatically run the application's lifespan.
     transport = ASGITransport(app=app)
 
     try:
@@ -162,8 +195,7 @@ async def api_client() -> AsyncGenerator[AsyncClient]:
             yield client
 
     finally:
-        # Remove dependency overrides to prevent them from
-        # leaking into other tests.
+        # Prevent dependency overrides from leaking into other tests.
         app.dependency_overrides.clear()
 
 
@@ -206,13 +238,13 @@ def valid_comment_payload() -> dict[str, str]:
 @pytest.mark.asyncio
 async def test_add_ticket_comment_success(
     api_client: AsyncClient,
+    rate_limiter: AsyncMock,
     comment_response: TicketCommentResponse,
     valid_comment_payload: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify successful ticket comment creation."""
 
-    # Arrange
     service_mock = AsyncMock(return_value=comment_response)
 
     monkeypatch.setattr(
@@ -221,31 +253,80 @@ async def test_add_ticket_comment_success(
         service_mock,
     )
 
-    # Act
     response = await api_client.post(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json=valid_comment_payload,
     )
 
-    # Assert
     assert response.status_code == 201
 
     assert response.json() == comment_response.model_dump(mode="json")
 
     service_mock.assert_awaited_once()
 
-    # Retrieve the recorded service call.
     call = service_mock.await_args
 
     assert call is not None
 
-    # Verify the arguments passed to the service.
     call_kwargs = call.kwargs
 
     assert call_kwargs["actor_user_id"] == USER_ID
     assert call_kwargs["organization_id"] == ORGANIZATION_ID
     assert call_kwargs["ticket_id"] == TICKET_ID
-    assert call_kwargs["comment_data"].body == "Could you provide an update?"
+    assert call_kwargs["comment_data"].body == ("Could you provide an update?")
+
+    # Verify authenticated API rate limiting.
+    rate_limiter.check.assert_awaited_once_with(
+        key=f"rate_limit:user:{USER_ID}",
+        limit=settings.rate_limit_per_second,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_ticket_comment_rate_limit_exceeded(
+    api_client: AsyncClient,
+    rate_limiter: AsyncMock,
+    valid_comment_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify that rate-limited comment creation returns HTTP 429."""
+
+    rate_limiter.check.return_value = RateLimitDecision(
+        allowed=False,
+        limit=settings.rate_limit_per_second,
+        remaining=0,
+        retry_after=3,
+    )
+
+    service_mock = AsyncMock()
+
+    monkeypatch.setattr(
+        TicketCommentService,
+        "add_comment",
+        service_mock,
+    )
+
+    response = await api_client.post(
+        f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
+        json=valid_comment_payload,
+    )
+
+    assert response.status_code == 429
+
+    assert response.json() == {
+        "error": {
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": "Too many requests. Please try again later.",
+        }
+    }
+
+    assert response.headers["retry-after"] == "3"
+
+    rate_limiter.check.assert_awaited_once()
+
+    # Comment creation must not execute after HTTP 429.
+    service_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -255,7 +336,6 @@ async def test_add_ticket_comment_rejects_empty_body(
 ) -> None:
     """Verify that an empty comment body returns HTTP 422."""
 
-    # Arrange
     service_mock = AsyncMock()
 
     monkeypatch.setattr(
@@ -264,7 +344,6 @@ async def test_add_ticket_comment_rejects_empty_body(
         service_mock,
     )
 
-    # Act
     response = await api_client.post(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json={
@@ -272,10 +351,8 @@ async def test_add_ticket_comment_rejects_empty_body(
         },
     )
 
-    # Assert
     assert response.status_code == 422
 
-    # FastAPI should reject invalid input before calling the service.
     service_mock.assert_not_awaited()
 
 
@@ -286,7 +363,6 @@ async def test_add_ticket_comment_rejects_missing_body(
 ) -> None:
     """Verify that a missing comment body returns HTTP 422."""
 
-    # Arrange
     service_mock = AsyncMock()
 
     monkeypatch.setattr(
@@ -295,13 +371,11 @@ async def test_add_ticket_comment_rejects_missing_body(
         service_mock,
     )
 
-    # Act
     response = await api_client.post(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json={},
     )
 
-    # Assert
     assert response.status_code == 422
     service_mock.assert_not_awaited()
 
@@ -314,7 +388,6 @@ async def test_add_ticket_comment_rejects_invalid_ticket_id(
 ) -> None:
     """Verify that an invalid ticket UUID returns HTTP 422."""
 
-    # Arrange
     service_mock = AsyncMock()
 
     monkeypatch.setattr(
@@ -323,13 +396,11 @@ async def test_add_ticket_comment_rejects_invalid_ticket_id(
         service_mock,
     )
 
-    # Act
     response = await api_client.post(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments",
         json=valid_comment_payload,
     )
 
-    # Assert
     assert response.status_code == 422
     service_mock.assert_not_awaited()
 
@@ -342,7 +413,6 @@ async def test_add_ticket_comment_ticket_not_found(
 ) -> None:
     """Verify that a nonexistent ticket returns HTTP 404."""
 
-    # Arrange
     service_mock = AsyncMock(
         side_effect=NotFoundError(
             "Ticket not found.",
@@ -356,13 +426,11 @@ async def test_add_ticket_comment_ticket_not_found(
         service_mock,
     )
 
-    # Act
     response = await api_client.post(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
         json=valid_comment_payload,
     )
 
-    # Assert
     assert response.status_code == 404
 
     assert response.json() == {
@@ -383,12 +451,12 @@ async def test_add_ticket_comment_ticket_not_found(
 @pytest.mark.asyncio
 async def test_get_ticket_comments_success(
     api_client: AsyncClient,
+    rate_limiter: AsyncMock,
     comment_response: TicketCommentResponse,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify successful retrieval of ticket comments."""
 
-    # Arrange
     service_mock = AsyncMock(
         return_value=[comment_response],
     )
@@ -399,20 +467,27 @@ async def test_get_ticket_comments_success(
         service_mock,
     )
 
-    # Act
     response = await api_client.get(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
-    # Assert
     assert response.status_code == 200
 
-    assert response.json() == [comment_response.model_dump(mode="json")]
+    assert response.json() == [
+        comment_response.model_dump(mode="json"),
+    ]
 
     service_mock.assert_awaited_once_with(
         actor_user_id=USER_ID,
         organization_id=ORGANIZATION_ID,
         ticket_id=TICKET_ID,
+    )
+
+    # Verify authenticated API rate limiting also applies to GET.
+    rate_limiter.check.assert_awaited_once_with(
+        key=f"rate_limit:user:{USER_ID}",
+        limit=settings.rate_limit_per_second,
+        window_seconds=settings.rate_limit_window_seconds,
     )
 
 
@@ -423,7 +498,6 @@ async def test_get_ticket_comments_empty_list(
 ) -> None:
     """Verify that a ticket without comments returns an empty list."""
 
-    # Arrange
     service_mock = AsyncMock(return_value=[])
 
     monkeypatch.setattr(
@@ -432,12 +506,10 @@ async def test_get_ticket_comments_empty_list(
         service_mock,
     )
 
-    # Act
     response = await api_client.get(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
-    # Assert
     assert response.status_code == 200
     assert response.json() == []
 
@@ -455,7 +527,6 @@ async def test_get_ticket_comments_ticket_not_found(
 ) -> None:
     """Verify that retrieving comments for a nonexistent ticket returns 404."""
 
-    # Arrange
     service_mock = AsyncMock(
         side_effect=NotFoundError(
             "Ticket not found.",
@@ -469,12 +540,10 @@ async def test_get_ticket_comments_ticket_not_found(
         service_mock,
     )
 
-    # Act
     response = await api_client.get(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/{TICKET_ID}/comments",
     )
 
-    # Assert
     assert response.status_code == 404
 
     assert response.json() == {
@@ -494,7 +563,6 @@ async def test_get_ticket_comments_rejects_invalid_ticket_id(
 ) -> None:
     """Verify that an invalid ticket UUID returns HTTP 422."""
 
-    # Arrange
     service_mock = AsyncMock()
 
     monkeypatch.setattr(
@@ -503,11 +571,9 @@ async def test_get_ticket_comments_rejects_invalid_ticket_id(
         service_mock,
     )
 
-    # Act
     response = await api_client.get(
         f"/api/v1/organizations/{ORGANIZATION_ID}/tickets/invalid-ticket-id/comments",
     )
 
-    # Assert
     assert response.status_code == 422
     service_mock.assert_not_awaited()
