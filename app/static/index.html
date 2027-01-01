@@ -1,0 +1,3017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseDesk — Multi-Tenant Support API</title>
+  <meta name="description" content="Production-style, multi-tenant customer support and ticket management REST API built with async FastAPI, PostgreSQL, Redis, and Taskiq." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090b'/%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%236366f1' stroke-opacity='0.6' stroke-width='1.5'/%3E%3Cpath d='M6 17h4.5l2.5-6 4 10 2.5-4H26' fill='none' stroke='%23818cf8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #08080b;
+      --surface: #101014;
+      --surface-elevated: #14141a;
+      --surface-hover: #18181f;
+      --surface-inset: #0b0b0e;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #fafafa;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent: #6366f1;
+      --accent-hover: #7577f6;
+      --accent-light: #a5b4fc;
+      --accent-soft: rgba(99, 102, 241, 0.14);
+      --ok: #10b981;
+      --ok-soft: rgba(16, 185, 129, 0.12);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.12);
+      --err: #f43f5e;
+      --err-soft: rgba(244, 63, 94, 0.12);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.12);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      color-scheme: dark;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      color: var(--text);
+      background-color: var(--bg);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      position: relative;
+      overflow-x: hidden;
+    }
+
+    /* Subtle ambient background grid + radial light */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background:
+        radial-gradient(ellipse 75% 45% at 50% -14%, rgba(99, 102, 241, 0.18), transparent 65%),
+        radial-gradient(ellipse 45% 32% at 88% 8%, rgba(16, 185, 129, 0.07), transparent 60%),
+        radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+      background-size: auto, auto, 28px 28px;
+      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.18) 60%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.18) 60%, transparent 100%);
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    :focus-visible {
+      outline: 2px solid #818cf8;
+      outline-offset: 2px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 8, 11, 0.78);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(180deg, #17171f, #0f0f14);
+      border: 1px solid var(--border-strong);
+      color: #818cf8;
+      box-shadow: 0 2px 10px rgba(99, 102, 241, 0.18);
+    }
+
+    .env-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-transform: lowercase;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      padding: 6px 10px;
+      border-radius: 8px;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .nav-link:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 36px;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(16, 16, 20, 0.9);
+      border: 1px solid var(--border-strong);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      margin-bottom: 22px;
+    }
+
+    .eyebrow-dot {
+      position: relative;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+      box-shadow: 0 0 0 3px var(--warn-soft);
+      transition: background 200ms ease, box-shadow 200ms ease;
+    }
+
+    .eyebrow-dot.ok {
+      background: var(--ok);
+      box-shadow: 0 0 0 3px var(--ok-soft);
+    }
+
+    .eyebrow-dot.ok::after {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      border-radius: 50%;
+      border: 1px solid var(--ok);
+      animation: pulse-ring 2.2s ease-out infinite;
+    }
+
+    .eyebrow-dot.err {
+      background: var(--err);
+      box-shadow: 0 0 0 3px var(--err-soft);
+    }
+
+    @keyframes pulse-ring {
+      0% { transform: scale(0.9); opacity: 0.7; }
+      100% { transform: scale(2.1); opacity: 0; }
+    }
+
+    h1 {
+      margin: 0 0 18px;
+      font-size: clamp(34px, 5.4vw, 52px);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.038em;
+      max-width: 820px;
+      background: linear-gradient(180deg, #ffffff 30%, #a1a1aa 120%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero-sub {
+      margin: 0 0 28px;
+      font-size: 16.5px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      max-width: 680px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 42px;
+      padding: 0 18px;
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      font-weight: 550;
+      letter-spacing: -0.01em;
+      border: 1px solid transparent;
+      transition: background 150ms ease, border-color 150ms ease, transform 120ms ease, color 150ms ease, box-shadow 150ms ease;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(180deg, #6e71f7, #5b5ee8);
+      color: #ffffff;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 8px 24px rgba(99, 102, 241, 0.28);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(180deg, #7c7ff9, #6568ef);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 10px 28px rgba(99, 102, 241, 0.36);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      background: var(--surface-hover);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .btn-sm {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      border-radius: 8px;
+    }
+
+    .ext-icon {
+      opacity: 0.7;
+      flex-shrink: 0;
+    }
+
+    .hero-meta {
+      margin-top: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .hero-meta a {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--text-secondary);
+      border-bottom: 1px solid transparent;
+      transition: color 140ms ease, border-color 140ms ease;
+    }
+
+    .hero-meta a:hover {
+      color: var(--text);
+      border-bottom-color: var(--border-strong);
+    }
+
+    /* Verification Metrics Strip */
+    .metrics-grid {
+      margin-top: 34px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .metric-cell {
+      background: var(--surface);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .metric-value {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--text);
+      line-height: 1.2;
+    }
+
+    .metric-label {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .metric-detail {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    /* Section */
+    section {
+      padding: 28px 0;
+    }
+
+    .reveal {
+      opacity: 1;
+      transform: none;
+    }
+
+    .reveal.is-armed {
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 420ms ease, transform 420ms ease;
+    }
+
+    .reveal.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .section-sub {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* Status Panel */
+    .status-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+    }
+
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .status-pill {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      transition: border-color 180ms ease;
+    }
+
+    .status-pill.is-ok {
+      border-color: rgba(16, 185, 129, 0.22);
+    }
+
+    .status-pill.is-err {
+      border-color: rgba(244, 63, 94, 0.28);
+    }
+
+    .status-pill-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .status-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .status-role {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      color: #fbbf24;
+      white-space: nowrap;
+    }
+
+    .status-indicator .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status-indicator.ok {
+      background: var(--ok-soft);
+      color: #34d399;
+    }
+
+    .status-indicator.err {
+      background: var(--err-soft);
+      color: #fb7185;
+    }
+
+    .status-footer {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .status-metrics {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+
+    /* Request Flow Visualizer */
+    .flow-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .flow-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      flex-wrap: wrap;
+    }
+
+    .flow-body {
+      padding: 22px 20px 20px;
+    }
+
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .flow-step {
+      position: relative;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 160ms ease, background 160ms ease;
+    }
+
+    .flow-step:hover {
+      border-color: rgba(99, 102, 241, 0.45);
+      background: #101018;
+    }
+
+    .flow-step-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent-light);
+      letter-spacing: 0.04em;
+    }
+
+    .flow-step-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .flow-step-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .flow-caption {
+      margin: 14px 0 0;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .flow-caption-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #34d399;
+      background: var(--ok-soft);
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    /* Role Badges */
+    .role-chip {
+      font-family: var(--font-mono);
+      font-size: 9.8px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+
+    .role-any { background: rgba(255, 255, 255, 0.06); color: #d4d4d8; border-color: var(--border); }
+    .role-admin { background: var(--err-soft); color: #fda4af; border-color: rgba(244, 63, 94, 0.22); }
+    .role-customer { background: var(--sky-soft); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.22); }
+    .role-agent { background: var(--warn-soft); color: #fcd34d; border-color: rgba(245, 158, 11, 0.22); }
+    .role-worker { background: var(--ok-soft); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.22); }
+
+    /* How It Works — Elevated Flowchart Styling */
+    .flow-card {
+      background: linear-gradient(180deg, rgba(19, 19, 25, 0.96), rgba(14, 14, 19, 0.98));
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+    }
+
+    .flow-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      flex-wrap: wrap;
+    }
+
+    /* Segmented Pill Control */
+    .flow-toolbar .tabs {
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .flow-toolbar .tab-btn {
+      font-family: var(--font-sans);
+      font-size: 12.2px;
+      font-weight: 550;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+    }
+
+    .flow-toolbar .tab-btn:hover {
+      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .flow-toolbar .tab-btn.active {
+      color: var(--text);
+      background: linear-gradient(180deg, #1f1f2a, #171720);
+      border-color: rgba(255, 255, 255, 0.12);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+    }
+
+    .flow-viewport {
+      position: relative;
+      border-bottom: 1px solid var(--border);
+      background:
+        radial-gradient(ellipse 65% 80% at 50% 0%, rgba(99, 102, 241, 0.09), transparent 70%),
+        radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+        var(--surface-inset);
+      background-size: auto, 22px 22px;
+    }
+
+    .flow-scroll {
+      overflow-x: auto;
+      padding: 30px 28px 26px;
+      background: transparent;
+      border-bottom: none;
+      scroll-behavior: smooth;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    }
+
+    .flow-scroll::-webkit-scrollbar {
+      height: 6px;
+    }
+
+    .flow-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .flow-scroll::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+    }
+
+    .flow-fade {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 52px;
+      pointer-events: none;
+      z-index: 2;
+      opacity: 0;
+      transition: opacity 180ms ease;
+    }
+
+    .flow-fade.left {
+      left: 0;
+      background: linear-gradient(90deg, var(--surface-inset), transparent);
+    }
+
+    .flow-fade.right {
+      right: 0;
+      background: linear-gradient(270deg, var(--surface-inset), transparent);
+    }
+
+    .flow-fade.visible {
+      opacity: 1;
+    }
+
+    .flow-chevron {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 3;
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(20, 20, 28, 0.92);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(8px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, background 140ms ease, border-color 140ms ease;
+    }
+
+    .flow-chevron.left { left: 10px; }
+    .flow-chevron.right { right: 10px; }
+
+    .flow-chevron.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .flow-chevron:hover {
+      background: #232332;
+      border-color: rgba(129, 140, 248, 0.55);
+    }
+
+    .flow-rail {
+      display: flex;
+      align-items: center;
+      gap: 0;
+      min-width: max-content;
+      padding: 6px 4px 8px;
+    }
+
+    .fc-endpoint-pill {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 8px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .fc-endpoint-pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .fc-endpoint-pill.start {
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.38);
+      background: rgba(16, 185, 129, 0.1);
+      box-shadow: 0 0 18px rgba(16, 185, 129, 0.14);
+    }
+
+    .fc-endpoint-pill.end {
+      color: #a5b4fc;
+      border-color: rgba(99, 102, 241, 0.42);
+      background: rgba(99, 102, 241, 0.12);
+      box-shadow: 0 0 18px rgba(99, 102, 241, 0.16);
+    }
+
+    .fc-arrow {
+      width: 40px;
+      height: 24px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .fc-arrow svg {
+      width: 40px;
+      height: 24px;
+      overflow: visible;
+    }
+
+    .fc-line {
+      stroke: rgba(161, 161, 170, 0.34);
+      stroke-width: 1.8;
+      stroke-dasharray: 4 4;
+      animation: flow-dash 1.25s linear infinite;
+      transition: stroke 180ms ease;
+    }
+
+    .fc-head {
+      fill: rgba(161, 161, 170, 0.52);
+      transition: fill 180ms ease;
+    }
+
+    .fc-arrow.is-lit .fc-line {
+      stroke: #818cf8;
+      stroke-width: 2.2;
+      filter: drop-shadow(0 0 4px rgba(129, 140, 248, 0.55));
+    }
+
+    .fc-arrow.is-lit .fc-head {
+      fill: #a5b4fc;
+    }
+
+    @keyframes flow-dash {
+      to { stroke-dashoffset: -16; }
+    }
+
+    .fc-node {
+      --node-rgb: 129, 140, 248;
+      position: relative;
+      width: 172px;
+      min-height: 122px;
+      padding: 14px 14px 13px;
+      border-radius: 14px;
+      background:
+        linear-gradient(180deg, rgba(var(--node-rgb), 0.08), transparent 46%),
+        linear-gradient(180deg, #171720, #111117);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      color: var(--text);
+      overflow: hidden;
+      transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 170ms ease, box-shadow 190ms ease, background 170ms ease;
+    }
+
+    /* Soft gradient top edge highlight */
+    .fc-node::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 12px;
+      right: 12px;
+      height: 2px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, rgba(var(--node-rgb), 0.9), transparent);
+      opacity: 0.72;
+      transition: opacity 170ms ease, left 170ms ease, right 170ms ease;
+    }
+
+    .fc-node:hover,
+    .fc-node.is-active {
+      transform: translateY(-4px);
+      background:
+        linear-gradient(180deg, rgba(var(--node-rgb), 0.14), transparent 55%),
+        linear-gradient(180deg, #1d1d29, #14141d);
+      border-color: rgba(var(--node-rgb), 0.65);
+      box-shadow:
+        0 14px 30px rgba(0, 0, 0, 0.48),
+        0 0 0 1px rgba(var(--node-rgb), 0.24),
+        0 0 26px rgba(var(--node-rgb), 0.14);
+    }
+
+    .fc-node:hover::before,
+    .fc-node.is-active::before {
+      opacity: 1;
+      left: 6px;
+      right: 6px;
+    }
+
+    .fc-node.is-pinned {
+      box-shadow:
+        0 14px 32px rgba(0, 0, 0, 0.52),
+        0 0 0 2px rgba(var(--node-rgb), 0.58),
+        0 0 32px rgba(var(--node-rgb), 0.2);
+    }
+
+    .fc-node[data-accent="any"] { --node-rgb: 161, 161, 170; }
+    .fc-node[data-accent="admin"] { --node-rgb: 251, 113, 133; }
+    .fc-node[data-accent="customer"] { --node-rgb: 56, 189, 248; }
+    .fc-node[data-accent="agent"] { --node-rgb: 251, 191, 36; }
+    .fc-node[data-accent="worker"] { --node-rgb: 52, 211, 153; }
+    .fc-node[data-accent="open"] { --node-rgb: 56, 189, 248; }
+    .fc-node[data-accent="progress"] { --node-rgb: 129, 140, 248; }
+    .fc-node[data-accent="waiting"] { --node-rgb: 251, 191, 36; }
+    .fc-node[data-accent="resolved"] { --node-rgb: 52, 211, 153; }
+    .fc-node[data-accent="closed"] { --node-rgb: 161, 161, 170; }
+
+    .fc-node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .fc-node-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      background: rgba(var(--node-rgb), 0.14);
+      color: rgb(var(--node-rgb));
+      border: 1px solid rgba(var(--node-rgb), 0.24);
+    }
+
+    .fc-mid {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .fc-num {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: rgba(var(--node-rgb), 0.92);
+    }
+
+    .fc-title {
+      font-size: 13.4px;
+      font-weight: 650;
+      line-height: 1.28;
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+
+    .fc-hint {
+      font-family: var(--font-mono);
+      font-size: 9.8px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.055);
+    }
+
+    .fc-node.is-active .fc-hint,
+    .fc-node:hover .fc-hint {
+      color: rgb(var(--node-rgb));
+    }
+
+    /* Popup Explanation Panel beneath Flowchart */
+    .flow-inspector-wrap {
+      padding: 18px 20px 18px;
+      background: rgba(16, 16, 21, 0.96);
+    }
+
+    .flow-inspector {
+      --ins-rgb: 129, 140, 248;
+      position: relative;
+      border-radius: 13px;
+      border: 1px solid rgba(var(--ins-rgb), 0.28);
+      background:
+        linear-gradient(180deg, rgba(var(--ins-rgb), 0.06), transparent 45%),
+        #121219;
+      padding: 18px 20px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+      animation: pop-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+    }
+
+    .flow-inspector::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, rgba(var(--ins-rgb), 0.9), rgba(var(--ins-rgb), 0.15) 75%, transparent);
+    }
+
+    .flow-inspector[data-accent="any"] { --ins-rgb: 161, 161, 170; }
+    .flow-inspector[data-accent="admin"] { --ins-rgb: 251, 113, 133; }
+    .flow-inspector[data-accent="customer"] { --ins-rgb: 56, 189, 248; }
+    .flow-inspector[data-accent="agent"] { --ins-rgb: 251, 191, 36; }
+    .flow-inspector[data-accent="worker"] { --ins-rgb: 52, 211, 153; }
+    .flow-inspector[data-accent="open"] { --ins-rgb: 56, 189, 248; }
+    .flow-inspector[data-accent="progress"] { --ins-rgb: 129, 140, 248; }
+    .flow-inspector[data-accent="waiting"] { --ins-rgb: 251, 191, 36; }
+    .flow-inspector[data-accent="resolved"] { --ins-rgb: 52, 211, 153; }
+    .flow-inspector[data-accent="closed"] { --ins-rgb: 161, 161, 170; }
+
+    .flow-inspector.is-empty {
+      box-shadow: none;
+      border: 1px dashed var(--border-strong);
+      background: var(--surface-inset);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      color: var(--text-secondary);
+      font-size: 13px;
+      animation: none;
+    }
+
+    .flow-inspector.is-empty::before {
+      display: none;
+    }
+
+    @keyframes pop-in {
+      from {
+        opacity: 0;
+        transform: translateY(7px) scale(0.992);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .fi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .fi-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .fi-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 7px;
+      background: rgba(var(--ins-rgb), 0.14);
+      color: rgb(var(--ins-rgb));
+      border: 1px solid rgba(var(--ins-rgb), 0.3);
+    }
+
+    .fi-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .fi-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .fi-mode {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-muted);
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+    }
+
+    .fi-mode.pinned {
+      color: rgb(var(--ins-rgb));
+      border-color: rgba(var(--ins-rgb), 0.38);
+      background: rgba(var(--ins-rgb), 0.12);
+    }
+
+    .fi-close {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+      color: var(--text-secondary);
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      line-height: 1;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .fi-close:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+    }
+
+    .fi-route-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .fi-route {
+      font-family: var(--font-mono);
+      font-size: 11.8px;
+      color: #e4e4e7;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      max-width: 100%;
+      overflow-x: auto;
+      white-space: nowrap;
+      margin: 0;
+    }
+
+    .fi-copy {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .fi-copy:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+      border-color: var(--border-strong);
+    }
+
+    .fi-desc {
+      margin: 0 0 14px;
+      font-size: 13.6px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      max-width: 80ch;
+    }
+
+    .fi-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .fi-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .fi-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid var(--border);
+      padding: 2.5px 8px;
+      border-radius: 6px;
+    }
+
+    .fi-nav {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .fi-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .fi-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      transition: width 160ms ease, background 160ms ease;
+    }
+
+    .fi-dot.active {
+      width: 18px;
+      background: rgb(var(--ins-rgb));
+    }
+
+    .flow-scroll-hint {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Extra branch notes for Ticket Lifecycle */
+    .fc-branches {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: max-content;
+    }
+
+    .fc-branch-chip {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px dashed var(--border-strong);
+      padding: 4px 10px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .fc-branch-chip strong {
+      color: #fcd34d;
+      font-size: 9.5px;
+      font-weight: 600;
+    }
+
+    /* Highlights Grid */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      transition: border-color 160ms ease, background 160ms ease;
+    }
+
+    .feature-card:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-elevated);
+    }
+
+    .feature-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: var(--accent-soft);
+      color: var(--accent-light);
+      margin-bottom: 14px;
+    }
+
+    .feature-title {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .feature-desc {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+
+    .feature-desc code {
+      font-family: var(--font-mono);
+      font-size: 11.8px;
+      color: #d4d4d8;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    /* API Modules Explorer */
+    .modules-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .module-row {
+      display: grid;
+      grid-template-columns: 190px 1fr auto;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      transition: background 140ms ease;
+    }
+
+    .module-row:last-child {
+      border-bottom: none;
+    }
+
+    .module-row:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .module-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .module-count {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .module-endpoints {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .ep-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .module-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--accent-light);
+      white-space: nowrap;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .module-link:hover {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.28);
+    }
+
+    /* Method badges */
+    .method {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    .method-get {
+      background: var(--ok-soft);
+      color: #34d399;
+    }
+
+    .method-post {
+      background: var(--accent-soft);
+      color: #a5b4fc;
+    }
+
+    .method-patch {
+      background: var(--warn-soft);
+      color: #fbbf24;
+    }
+
+    .method-delete {
+      background: var(--err-soft);
+      color: #fb7185;
+    }
+
+    /* Interactive Request Card */
+    .console-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .console-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      flex-wrap: wrap;
+    }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 8px;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .tab-btn.active {
+      color: var(--text);
+      background: var(--surface-inset);
+      border-color: var(--border-strong);
+    }
+
+    .console-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .code-pane {
+      padding: 16px 18px;
+      background: var(--surface-inset);
+      overflow-x: auto;
+    }
+
+    .code-pane pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: #e4e4e7;
+      white-space: pre;
+    }
+
+    .response-pane {
+      border-top: 1px solid var(--border);
+      padding: 14px 18px 16px;
+      background: #0d0d11;
+    }
+
+    .response-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+    }
+
+    .resp-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .resp-status.ok { color: #34d399; }
+    .resp-status.err { color: #fb7185; }
+
+    .response-pane pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #d4d4d8;
+      overflow-x: auto;
+    }
+
+    /* JSON syntax tokens */
+    .json-key { color: #93c5fd; }
+    .json-string { color: #86efac; }
+    .json-number { color: #fcd34d; }
+    .json-bool { color: #f9a8d4; }
+    .json-null { color: #a1a1aa; }
+
+    .console-note {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin: 12px 0 0;
+    }
+
+    .console-note a {
+      color: var(--accent-light);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    /* Quickstart 3-step bar */
+    .quickstart-grid {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .qs-step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .qs-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent-light);
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .qs-text {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+
+    .qs-text strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .qs-text code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #e4e4e7;
+    }
+
+    /* Stack strip */
+    .stack-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .stack-chip {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    /* Footer */
+    footer {
+      margin-top: 32px;
+      padding: 24px 0 42px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .footer-links a:hover {
+      color: var(--text);
+    }
+
+    /* Spinner */
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .spinning {
+      animation: spin 700ms linear infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinning,
+      .eyebrow-dot.ok::after,
+      .fc-line { animation: none; }
+      html { scroll-behavior: auto; }
+      .reveal.is-armed { opacity: 1; transform: none; }
+      .flow-inspector { animation: none; }
+      * { transition: none !important; }
+    }
+
+    @media (max-width: 900px) {
+      .metrics-grid,
+      .status-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .module-row {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .module-link {
+        justify-self: start;
+        padding-left: 0;
+      }
+      .quickstart-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 580px) {
+      .container {
+        padding: 0 16px;
+      }
+      .hero {
+        padding: 44px 0 28px;
+      }
+      .status-grid,
+      .features-grid {
+        grid-template-columns: 1fr;
+      }
+      .nav-links .hide-sm {
+        display: none;
+      }
+      .cta-row .btn {
+        flex: 1 1 auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12h4l2.5-7 5 14 2.5-7H21" />
+          </svg>
+        </span>
+        <span>PulseDesk</span>
+        <span id="envBadge" class="env-badge">api v1.0.0</span>
+      </div>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link hide-sm" href="#status">Status</a>
+        <a class="nav-link hide-sm" href="#flow">How It Works</a>
+        <a class="nav-link hide-sm" href="#endpoints">Endpoints</a>
+        <a class="nav-link hide-sm" href="#try">Try API</a>
+        <a class="nav-link" href="/docs" target="_blank" rel="noopener noreferrer">
+          Docs
+          <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </a>
+        <a class="nav-link" href="https://github.com/amanansari12/pulsedesk" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-eyebrow" aria-live="polite">
+        <span id="heroDot" class="eyebrow-dot" aria-hidden="true"></span>
+        <span id="heroStatusText">Checking live services...</span>
+      </div>
+      <h1>Multi-tenant customer support &amp; ticketing API.</h1>
+      <p class="hero-sub">
+        Production-style backend built with async FastAPI, PostgreSQL, Redis, and Taskiq (Redis Streams). Every tenant is isolated in both the API and database, webhooks ship through a transactional outbox, and SLA breaches are tracked idempotently on a schedule.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/docs" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
+          Open Swagger Docs
+          <svg class="ext-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </a>
+        <a class="btn btn-secondary" href="https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="5 3 19 12 5 21 5 3" />
+          </svg>
+          Watch Demo
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/amanansari12/pulsedesk" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.13-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.55A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+          View GitHub Repo
+        </a>
+      </div>
+      <div class="hero-meta">
+        <a href="/redoc" target="_blank" rel="noopener noreferrer">ReDoc</a>
+        <span aria-hidden="true">·</span>
+        <a href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI JSON</a>
+        <span aria-hidden="true">·</span>
+        <a href="/health/ready" target="_blank" rel="noopener noreferrer">/health/ready</a>
+      </div>
+
+      <!-- Verified Engineering Metrics -->
+      <div class="metrics-grid" aria-label="Project verification summary">
+        <div class="metric-cell">
+          <span class="metric-value">759</span>
+          <span class="metric-label">Automated pytest tests</span>
+          <span class="metric-detail">749 local · 10 real PG/Redis</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-value">11 / 23</span>
+          <span class="metric-label">Live E2E stages / checks</span>
+          <span class="metric-detail">Concurrency &amp; DB verified</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-value">8</span>
+          <span class="metric-label">Composite tenant FKs</span>
+          <span class="metric-detail">14 PostgreSQL ORM tables</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-value">29</span>
+          <span class="metric-label">Versioned API routes</span>
+          <span class="metric-detail">7 modules under /api/v1</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Dependency Status -->
+    <section id="status" class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">Live System Status</h2>
+        <button id="refreshStatusBtn" type="button" class="btn btn-secondary btn-sm">
+          <svg id="refreshIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+          Refresh
+        </button>
+      </div>
+
+      <div class="status-panel" aria-live="polite">
+        <div class="status-grid">
+          <div id="card-api" class="status-pill">
+            <div class="status-pill-top">
+              <span class="status-name">API Service</span>
+              <span id="pill-api" class="status-indicator"><span class="dot"></span>Checking</span>
+            </div>
+            <span class="status-role">FastAPI · Uvicorn</span>
+          </div>
+
+          <div id="card-db" class="status-pill">
+            <div class="status-pill-top">
+              <span class="status-name">PostgreSQL</span>
+              <span id="pill-db" class="status-indicator"><span class="dot"></span>Checking</span>
+            </div>
+            <span class="status-role">Source of truth</span>
+          </div>
+
+          <div id="card-redis" class="status-pill">
+            <div class="status-pill-top">
+              <span class="status-name">Redis Cache</span>
+              <span id="pill-redis" class="status-indicator"><span class="dot"></span>Checking</span>
+            </div>
+            <span class="status-role">DB 0 · Cache &amp; limits</span>
+          </div>
+
+          <div id="card-broker" class="status-pill">
+            <div class="status-pill-top">
+              <span class="status-name">Redis Broker</span>
+              <span id="pill-broker" class="status-indicator"><span class="dot"></span>Checking</span>
+            </div>
+            <span class="status-role">DB 1 · Taskiq streams</span>
+          </div>
+        </div>
+
+        <div class="status-footer">
+          <span id="statusSummary">Polling <code>/health/ready</code> every 30s (pauses when tab is hidden).</span>
+          <div class="status-metrics">
+            <span id="statusLatency">latency: —</span>
+            <span id="statusUpdated">updated: —</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How It Works (Interactive Horizontal Flowchart) -->
+    <section id="flow" class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">How It Works</h2>
+        <span class="section-sub">Hover or click any node to pop up its full explanation</span>
+      </div>
+
+      <div class="flow-card">
+        <div class="flow-toolbar">
+          <div class="tabs" role="tablist" aria-label="Architecture flowcharts">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-flow="full">
+              Full Project Flow
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-flow="outbox">
+              Webhook Outbox
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-flow="sla">
+              SLA Breach Check
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-flow="tenancy">
+              Tenant Isolation
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-flow="states">
+              Ticket Lifecycle
+            </button>
+          </div>
+          <span class="flow-scroll-hint">Scroll horizontally →</span>
+        </div>
+
+        <div class="flow-viewport">
+          <div id="flowFadeLeft" class="flow-fade left" aria-hidden="true"></div>
+          <div id="flowFadeRight" class="flow-fade right" aria-hidden="true"></div>
+          <button id="flowPrevScroll" type="button" class="flow-chevron left" aria-label="Scroll flowchart left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          <button id="flowNextScroll" type="button" class="flow-chevron right" aria-label="Scroll flowchart right">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+          <div id="flowScroll" class="flow-scroll" aria-label="Interactive horizontal flowchart">
+            <div id="flowRail" class="flow-rail"></div>
+            <div id="flowBranches" class="fc-branches" hidden></div>
+          </div>
+        </div>
+
+        <div class="flow-inspector-wrap">
+          <div id="flowInspector" class="flow-inspector is-empty" role="region" aria-live="polite" aria-label="Selected flowchart step details"></div>
+          <p class="flow-caption">
+            <span id="flowBadge" class="flow-caption-badge"></span>
+            <span id="flowCaption"></span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture Highlights -->
+    <section id="architecture" class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">Architecture Highlights</h2>
+      </div>
+
+      <div class="features-grid">
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+          </div>
+          <h3 class="feature-title">Dual-Layer Multi-Tenancy</h3>
+          <p class="feature-desc">
+            Every route is org-scoped and guarded by 8 PostgreSQL composite foreign keys. Non-members and cross-tenant lookups return <code>404</code>; unauthorized roles return <code>403</code>.
+          </p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 2L11 13" />
+              <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            </svg>
+          </div>
+          <h3 class="feature-title">Signed Outbox Webhooks</h3>
+          <p class="feature-desc">
+            HMAC-SHA256 payloads, <code>MultiFernet</code> encrypted secrets, <code>FOR UPDATE SKIP LOCKED</code> claims, 6 jittered retries, a 2-min sweeper, and <code>202</code> manual retry.
+          </p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+          </div>
+          <h3 class="feature-title">Idempotent SLA Tracking</h3>
+          <p class="feature-desc">
+            New orgs automatically receive default <code>high</code> and <code>normal</code> policies. A 5-min job queries partial indexes and inserts breaches with <code>ON CONFLICT DO NOTHING</code>.
+          </p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+          </div>
+          <h3 class="feature-title">Versioned Cache &amp; Rate Limits</h3>
+          <p class="feature-desc">
+            Scope-isolated ticket lists invalidated post-commit with <code>INCR</code> (45s TTL). Atomic Lua fixed-window limits: API <code>20/s</code> fail-open, login <code>5/60s</code> fail-closed.
+          </p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </div>
+          <h3 class="feature-title">GIN Full-Text Search &amp; Audit</h3>
+          <p class="feature-desc">
+            Persisted PostgreSQL <code>tsvector</code> + GIN indexes search ticket titles, descriptions, and comments natively via <code>websearch_to_tsquery</code> alongside immutable <code>ticket_events</code>.
+          </p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </div>
+          <h3 class="feature-title">Token Rotation &amp; Observability</h3>
+          <p class="feature-desc">
+            Argon2 hashing, HS256 JWT rotation with family reuse revocation, structured JSON logs with <code>X-Request-ID</code> propagation, and optional Sentry across all 3 processes.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- API Modules Overview -->
+    <section id="endpoints" class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">API Modules</h2>
+        <span class="section-sub">Click any group to open it directly in Swagger UI</span>
+      </div>
+
+      <div class="modules-card">
+        <div class="module-row">
+          <div class="module-name">
+            Authentication
+            <span class="module-count">4 routes · /api/v1/auth</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-post">POST</span>/register</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/login</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/refresh</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/logout</span>
+          </div>
+          <a class="module-link" href="/docs#/Authentication" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="module-row">
+          <div class="module-name">
+            Organizations &amp; Members
+            <span class="module-count">6 routes · last-admin guard</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-post">POST</span>/organizations</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/organizations</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/{org_id}/members</span>
+            <span class="ep-chip"><span class="method method-patch">PATCH</span>/members/{user_id}</span>
+          </div>
+          <a class="module-link" href="/docs#/Organizations" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="module-row">
+          <div class="module-name">
+            Tickets
+            <span class="module-count">7 routes · state machine &amp; FTS</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-post">POST</span>/tickets</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/tickets?q=&amp;status=</span>
+            <span class="ep-chip"><span class="method method-patch">PATCH</span>/{ticket_id}</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/assign</span>
+            <span class="ep-chip"><span class="method method-delete">DEL</span>/{ticket_id}</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/events</span>
+          </div>
+          <a class="module-link" href="/docs#/Ticket" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="module-row">
+          <div class="module-name">
+            Comments &amp; Tags
+            <span class="module-count">4 routes · first-response stamp</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-post">POST</span>/comments</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/comments</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/tags</span>
+            <span class="ep-chip"><span class="method method-delete">DEL</span>/tags/{tag_id}</span>
+          </div>
+          <a class="module-link" href="/docs#/Ticket%20Comments" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="module-row">
+          <div class="module-name">
+            SLA Policies
+            <span class="module-count">2 routes · auto-created defaults</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-get">GET</span>/sla-policies</span>
+            <span class="ep-chip"><span class="method method-patch">PATCH</span>/sla-policies/{priority}</span>
+          </div>
+          <a class="module-link" href="/docs#/SLA%20Policies" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="module-row">
+          <div class="module-name">
+            Webhooks &amp; Outbox
+            <span class="module-count">6 routes · HMAC &amp; 202 retry</span>
+          </div>
+          <div class="module-endpoints">
+            <span class="ep-chip"><span class="method method-post">POST</span>/webhooks</span>
+            <span class="ep-chip"><span class="method method-patch">PATCH</span>/{webhook_id}</span>
+            <span class="ep-chip"><span class="method method-delete">DEL</span>/{webhook_id}</span>
+            <span class="ep-chip"><span class="method method-get">GET</span>/deliveries</span>
+            <span class="ep-chip"><span class="method method-post">POST</span>/retry</span>
+          </div>
+          <a class="module-link" href="/docs#/Webhooks" target="_blank" rel="noopener noreferrer">
+            Swagger
+            <svg class="ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Try Sample Request -->
+    <section id="try" class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">Try a Sample Request</h2>
+      </div>
+
+      <div class="console-card">
+        <div class="console-bar">
+          <div class="tabs" role="tablist" aria-label="Sample requests">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-sample="ready">
+              <span class="method method-get">GET</span>
+              /health/ready
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-sample="live">
+              <span class="method method-get">GET</span>
+              /health/live
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-sample="register">
+              <span class="method method-post">POST</span>
+              /auth/register
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-sample="login">
+              <span class="method method-post">POST</span>
+              /auth/login
+            </button>
+          </div>
+
+          <div class="console-actions">
+            <button id="copyCurlBtn" type="button" class="btn btn-secondary btn-sm">Copy cURL</button>
+            <button id="runSampleBtn" type="button" class="btn btn-primary btn-sm">Run Request</button>
+          </div>
+        </div>
+
+        <div class="code-pane">
+          <pre id="curlPreview"></pre>
+        </div>
+
+        <div id="responsePane" class="response-pane" hidden>
+          <div class="response-meta">
+            <span id="respStatus" class="resp-status">—</span>
+            <span id="respMetaRight">—</span>
+          </div>
+          <pre id="respBody"></pre>
+        </div>
+      </div>
+
+      <div class="quickstart-grid">
+        <div class="qs-step">
+          <span class="qs-num">1</span>
+          <span class="qs-text"><strong>Register</strong> via <code>POST /api/v1/auth/register</code> with your own email to avoid shared rate limits.</span>
+        </div>
+        <div class="qs-step">
+          <span class="qs-num">2</span>
+          <span class="qs-text"><strong>Login</strong> via <code>POST /api/v1/auth/login</code> to receive a short-lived HS256 <code>access_token</code>.</span>
+        </div>
+        <div class="qs-step">
+          <span class="qs-num">3</span>
+          <span class="qs-text"><strong>Authorize</strong> in <a href="/docs" target="_blank" rel="noopener noreferrer" style="color: #a5b4fc; text-decoration: underline; text-underline-offset: 2px;">Swagger Docs</a> and create an org, tickets, or webhooks.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tech Stack Strip -->
+    <section class="reveal">
+      <div class="section-header">
+        <h2 class="section-title">Tech Stack</h2>
+      </div>
+      <div class="stack-strip">
+        <span class="stack-chip">Python 3.13</span>
+        <span class="stack-chip">FastAPI</span>
+        <span class="stack-chip">PostgreSQL 18</span>
+        <span class="stack-chip">SQLAlchemy 2 (async)</span>
+        <span class="stack-chip">Alembic</span>
+        <span class="stack-chip">Redis 7</span>
+        <span class="stack-chip">Taskiq (Redis Streams)</span>
+        <span class="stack-chip">Argon2 + JWT</span>
+        <span class="stack-chip">MultiFernet</span>
+        <span class="stack-chip">Sentry</span>
+        <span class="stack-chip">pytest · ruff · mypy</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>PulseDesk · Multi-tenant support backend</span>
+      <div class="footer-links">
+        <a href="/docs" target="_blank" rel="noopener noreferrer">Swagger UI</a>
+        <a href="/redoc" target="_blank" rel="noopener noreferrer">ReDoc</a>
+        <a href="https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing" target="_blank" rel="noopener noreferrer">Demo Video</a>
+        <a href="https://github.com/amanansari12/pulsedesk" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const origin = window.location.origin;
+      const POLL_INTERVAL_MS = 30000;
+
+      const pills = {
+        api: document.getElementById("pill-api"),
+        db: document.getElementById("pill-db"),
+        redis: document.getElementById("pill-redis"),
+        broker: document.getElementById("pill-broker"),
+      };
+      const cards = {
+        api: document.getElementById("card-api"),
+        db: document.getElementById("card-db"),
+        redis: document.getElementById("card-redis"),
+        broker: document.getElementById("card-broker"),
+      };
+      const heroDot = document.getElementById("heroDot");
+      const heroStatusText = document.getElementById("heroStatusText");
+      const envBadge = document.getElementById("envBadge");
+      const statusSummary = document.getElementById("statusSummary");
+      const statusLatency = document.getElementById("statusLatency");
+      const statusUpdated = document.getElementById("statusUpdated");
+      const refreshBtn = document.getElementById("refreshStatusBtn");
+      const refreshIcon = document.getElementById("refreshIcon");
+
+      const flowRailEl = document.getElementById("flowRail");
+      const flowBranchesEl = document.getElementById("flowBranches");
+      const flowInspectorEl = document.getElementById("flowInspector");
+      const flowScrollEl = document.getElementById("flowScroll");
+      const flowFadeLeftEl = document.getElementById("flowFadeLeft");
+      const flowFadeRightEl = document.getElementById("flowFadeRight");
+      const flowPrevScrollBtn = document.getElementById("flowPrevScroll");
+      const flowNextScrollBtn = document.getElementById("flowNextScroll");
+      const flowBadgeEl = document.getElementById("flowBadge");
+      const flowCaptionEl = document.getElementById("flowCaption");
+      const flowButtons = Array.from(document.querySelectorAll("[data-flow]"));
+
+      const curlPreview = document.getElementById("curlPreview");
+      const copyCurlBtn = document.getElementById("copyCurlBtn");
+      const runSampleBtn = document.getElementById("runSampleBtn");
+      const responsePane = document.getElementById("responsePane");
+      const respStatus = document.getElementById("respStatus");
+      const respMetaRight = document.getElementById("respMetaRight");
+      const respBody = document.getElementById("respBody");
+      const sampleButtons = Array.from(document.querySelectorAll("[data-sample]"));
+
+      const flows = {
+        full: {
+          startLabel: "Start",
+          endLabel: "Audited",
+          badge: "End-to-End",
+          caption: "Complete PulseDesk lifecycle from user signup to background SLA enforcement, signed webhooks, and soft deletion.",
+          nodes: [
+            {
+              num: "01",
+              title: "Register & Login",
+              role: "Any User",
+              accent: "any",
+              route: "POST /api/v1/auth/register · /login · /refresh · /logout",
+              desc: "Passwords are hashed with Argon2. Login enforces an atomic Lua 5/60s rate limit (fail-closed 503) and returns an HS256 access token (15m) plus a rotating refresh token (30d, stored SHA-256 hashed in PostgreSQL). Reusing a rotated refresh token revokes the entire token family.",
+              tags: ["PostgreSQL: users, refresh_tokens", "Redis DB 0: login rate limit", "Token-family revocation"],
+            },
+            {
+              num: "02",
+              title: "Create Org & Auto-SLA",
+              role: "Admin",
+              accent: "admin",
+              route: "POST /api/v1/organizations",
+              desc: "In a single PostgreSQL transaction, PulseDesk creates the organization, promotes the creator to admin, and automatically inserts default high (30m first response / 4h resolution) and normal (2h / 24h) SLA policies.",
+              tags: ["Single DB transaction", "Auto-seeded SLAs", "Duplicate slug -> 409"],
+            },
+            {
+              num: "03",
+              title: "Team & Webhooks",
+              role: "Admin",
+              accent: "admin",
+              route: "POST /members · PATCH /sla-policies · POST /webhooks",
+              desc: "Admins invite agents and customers (a last-admin guard blocks demoting the final admin with 409), tune SLA targets per priority, and register HTTPS webhook endpoints whose signing secrets are encrypted at rest with MultiFernet and returned only once.",
+              tags: ["Last-admin guard (409)", "MultiFernet secret at rest", "HTTPS / public-IP validation"],
+            },
+            {
+              num: "04",
+              title: "Open Ticket",
+              role: "Customer",
+              accent: "customer",
+              route: "POST /api/v1/organizations/{org_id}/tickets",
+              desc: "Customers create tickets. PulseDesk computes first_response_due_at and resolution_due_at from the org SLA policy, then writes the ticket, ticket.created audit event, and pending webhook_deliveries outbox rows atomically. Cache INCR and Taskiq .kiq() run only after commit.",
+              tags: ["Atomic outbox write", "Post-commit INCR + .kiq()", "SLA deadlines set"],
+            },
+            {
+              num: "05",
+              title: "Triage & Search",
+              role: "Agent / Admin",
+              accent: "agent",
+              route: "POST /assign · /comments · /tags · GET /tickets?q=",
+              desc: "Agents and admins assign tickets (agents/admins only), attach idempotent tags, and post replies — the first agent/admin comment stamps first_response_at once. Ticket list queries use versioned Redis DB 0 caching (45s TTL) and PostgreSQL GIN full-text search across titles, descriptions, and comments.",
+              tags: ["Redis DB 0: 45s scoped cache", "TSVECTOR + GIN FTS", "first_response_at stamp"],
+            },
+            {
+              num: "06",
+              title: "Status & Priority",
+              role: "Agent / Admin",
+              accent: "agent",
+              route: "PATCH /api/v1/organizations/{org_id}/tickets/{ticket_id}",
+              desc: "Status transitions are validated by a strict state machine (open → in_progress → waiting_for_customer → resolved → closed). Reopening closed tickets is admin-only. Changing priority automatically recalculates SLA deadlines relative to created_at.",
+              tags: ["State-machine guard (409)", "Admin-only reopen", "Dynamic SLA recalc"],
+            },
+            {
+              num: "07",
+              title: "Webhooks & SLA Cron",
+              role: "Worker / Cron",
+              accent: "worker",
+              route: "send_webhook · */2m sweeper · */5m check_sla_breaches",
+              desc: "Taskiq workers claim webhook rows using FOR UPDATE SKIP LOCKED, sign '{timestamp}.{raw_body}' with HMAC-SHA256, and retry transient errors up to 6× with exponential backoff + jitter (plus admin 202 manual retry). A 2-minute sweeper replays stuck rows, and a 5-minute SLA cron inserts breaches with ON CONFLICT DO NOTHING.",
+              tags: ["Redis DB 1: Taskiq Streams", "FOR UPDATE SKIP LOCKED", "ON CONFLICT DO NOTHING"],
+            },
+            {
+              num: "08",
+              title: "Soft Delete & Audit",
+              role: "Admin",
+              accent: "admin",
+              route: "DELETE /api/v1/organizations/{org_id}/tickets/{ticket_id}",
+              desc: "Only admins can delete tickets. Deletion sets deleted_at (so future reads return 404), invalidates the org cache version, logs a ticket.deleted event, and dispatches matching webhooks — preserving the entire audit trail and delivery history.",
+              tags: ["deleted_at soft delete", "Immutable ticket_events", "204 No Content"],
+            },
+          ],
+        },
+        outbox: {
+          startLabel: "Mutation",
+          endLabel: "Delivered",
+          badge: "No lost jobs",
+          caption: "If Redis restarts before enqueueing, the outbox row remains pending and the 2-minute sweeper replays it.",
+          nodes: [
+            { num: "01", title: "Single DB TX", role: "PostgreSQL", accent: "any", route: "BEGIN ... COMMIT", desc: "The ticket update, ticket_events audit row, and pending webhook_deliveries outbox row are written inside one atomic transaction with a unique (endpoint, event) constraint.", tags: ["Atomicity", "uq_webhook_delivery_endpoint_event"] },
+            { num: "02", title: "Post-Commit .kiq()", role: "FastAPI", accent: "customer", route: "JobDispatcher.enqueue_webhook_delivery()", desc: "Application code talks only to the JobDispatcher protocol. After DB commit succeeds, send_webhook.kiq() pushes the delivery ID to Redis DB 1 (Taskiq Streams, noeviction).", tags: ["Redis DB 1", "Queue isolation"] },
+            { num: "03", title: "Worker Claim", role: "Taskiq", accent: "worker", route: "SELECT ... FOR UPDATE SKIP LOCKED", desc: "Multiple concurrent workers never process the same delivery row simultaneously because each worker claims the row exclusively with SKIP LOCKED.", tags: ["No double-send", "when_executed ack"] },
+            { num: "04", title: "Validate & Sign", role: "Security", accent: "agent", route: "POST https://... (10s timeout, no redirects)", desc: "Re-validates HTTPS on port 443, rejects embedded credentials and non-public IPs, decrypts the signing secret via MultiFernet, and sends X-PulseDesk-Signature (HMAC-SHA256 over timestamp.body).", tags: ["SSRF guard", "HMAC-SHA256", "trust_env=False"] },
+            { num: "05", title: "Retry or Sweep", role: "Recovery", accent: "admin", route: "cron */2m · POST .../retry (202)", desc: "408/429/5xx/timeouts retry up to 6 attempts with backoff + jitter (max 3600s). Permanent 4xx fails immediately. The 2-minute sweeper recovers missed rows; admins can manually retry failed rows (202).", tags: ["6 attempts max", "*/2m sweeper", "202 Accepted"] },
+          ],
+        },
+        sla: {
+          startLabel: "Cron */5m",
+          endLabel: "Alerted",
+          badge: "Idempotent",
+          caption: "Overlapping scheduler runs cannot emit duplicate breach records or duplicate webhook alerts.",
+          nodes: [
+            { num: "01", title: "Scheduler Trigger", role: "Taskiq", accent: "worker", route: "schedule_id: check-sla-breaches-every-five-minutes", desc: "A single Taskiq scheduler instance dispatches check_sla_breaches every 5 minutes onto Redis DB 1.", tags: ["Single scheduler", "cron */5 * * * *"] },
+            { num: "02", title: "Partial Index Scan", role: "PostgreSQL", accent: "customer", route: "ix_tickets_first_response_due / ix_tickets_resolution_due", desc: "Scans only active, non-deleted tickets (ignoring resolved, closed, and soft-deleted rows) whose first-response or resolution deadline has passed.", tags: ["Partial indexes", "Fast scan"] },
+            { num: "03", title: "Atomic Breach Insert", role: "Idempotent", accent: "agent", route: "INSERT sla_breaches ON CONFLICT DO NOTHING", desc: "Enforces uq_sla_breach_ticket_type so each ticket can record at most one first_response breach and one resolution breach, even under parallel runs.", tags: ["Zero duplicates", "Concurrency-safe"] },
+            { num: "04", title: "Event & Outbox", role: "Post-Commit", accent: "admin", route: "ticket.sla_breached -> send_webhook.kiq()", desc: "Only newly inserted breach rows generate a system ticket.sla_breached audit event and matching webhook_deliveries rows, dispatched after commit.", tags: ["Audit trail", "Webhook alert"] },
+          ],
+        },
+        tenancy: {
+          startLabel: "Request",
+          endLabel: "Isolated",
+          badge: "Defense in depth",
+          caption: "Even direct SQL writes cannot link a ticket, comment, tag, or delivery across two organizations.",
+          nodes: [
+            { num: "01", title: "JWT & Rate Limit", role: "API Edge", accent: "any", route: "Bearer JWT + Lua fixed-window limiter", desc: "Validates HS256 token signature, required claims (sub, type, jti, iat, exp), and exact token type (access vs refresh). Authenticated calls share an atomic 20/s per-user Lua limit (fail-open).", tags: ["Strict token type", "20/s fail-open"] },
+            { num: "02", title: "Org Membership", role: "RBAC", accent: "admin", route: "/api/v1/organizations/{organization_id}/...", desc: "Checks membership before touching tenant data. Non-members and cross-tenant ID mix-ups return 404 (never leaking existence); insufficient roles return 403.", tags: ["404 non-member", "403 role denied"] },
+            { num: "03", title: "Scoped Cache Key", role: "Redis DB 0", accent: "customer", route: "org:{id}:v{ver}:tickets:{scope}:{sha256}", desc: "Scope is 'all' for admins/agents and 'user:{user_id}' for customers so cached responses never leak between users or tenants. Mutations INCR the org version after commit.", tags: ["Customer isolation", "INCR invalidation"] },
+            { num: "04", title: "Composite FKs", role: "PostgreSQL", accent: "worker", route: "8 Composite ForeignKeyConstraints", desc: "Database-level composite keys enforce matching organization_id across tickets.assigned_to, comments, events, SLA breaches, ticket_tags (×2), and webhook_deliveries (×2).", tags: ["8 composite FKs", "7/7 E2E checks"] },
+          ],
+        },
+        states: {
+          startLabel: "Created",
+          endLabel: "Archived",
+          badge: "State Machine",
+          caption: "Invalid status transitions return 409 Conflict. Resolving sets resolved_at; reopening clears it and emits ticket.reopened.",
+          branches: [
+            { text: "in_progress → open", note: "return to queue" },
+            { text: "open / waiting → resolved", note: "fast resolve" },
+            { text: "resolved → in_progress", note: "reopen" },
+            { text: "closed → in_progress", note: "ADMIN ONLY" },
+          ],
+          nodes: [
+            { num: "open", title: "Open", role: "Initial", accent: "open", route: "Default status on POST /tickets", desc: "Newly submitted customer ticket awaiting triage. Allowed next statuses: in_progress, resolved.", tags: ["SLA clock starts", "ticket.created"] },
+            { num: "in_progress", title: "In Progress", role: "Active", accent: "progress", route: "PATCH /tickets/{id} {status: 'in_progress'}", desc: "An agent or admin is actively working the issue. Allowed next statuses: waiting_for_customer, resolved, or back to open.", tags: ["Active triage", "Reopen target"] },
+            { num: "waiting", title: "Waiting for Customer", role: "Paused", accent: "waiting", route: "PATCH /tickets/{id} {status: 'waiting_for_customer'}", desc: "Waiting on additional details or confirmation from the customer. Allowed next statuses: in_progress, resolved.", tags: ["Customer reply expected"] },
+            { num: "resolved", title: "Resolved", role: "Done", accent: "resolved", route: "PATCH /tickets/{id} {status: 'resolved'}", desc: "Sets resolved_at timestamp and emits ticket.resolved. Allowed next statuses: closed, or reopen back to in_progress (clears resolved_at).", tags: ["resolved_at stamped", "ticket.resolved"] },
+            { num: "closed", title: "Closed", role: "Locked", accent: "closed", route: "PATCH /tickets/{id} {status: 'closed'}", desc: "Terminal state for agents and customers. Only an organization admin can reopen a closed ticket back to in_progress.", tags: ["Admin-only reopen", "Audit preserved"] },
+          ],
+        },
+      };
+
+      const samples = {
+        ready: {
+          runnable: true,
+          path: "/health/ready",
+          curl: `curl -i ${origin}/health/ready`,
+        },
+        live: {
+          runnable: true,
+          path: "/health/live",
+          curl: `curl -i ${origin}/health/live`,
+        },
+        register: {
+          runnable: false,
+          path: "/api/v1/auth/register",
+          curl: [
+            `curl -X POST ${origin}/api/v1/auth/register \\`,
+            `  -H "Content-Type: application/json" \\`,
+            `  -d '{"email":"demo@example.com","password":"StrongPassword123!","full_name":"Demo User"}'`,
+          ].join("\n"),
+        },
+        login: {
+          runnable: false,
+          path: "/api/v1/auth/login",
+          curl: [
+            `curl -X POST ${origin}/api/v1/auth/login \\`,
+            `  -H "Content-Type: application/json" \\`,
+            `  -d '{"email":"demo@example.com","password":"StrongPassword123!"}'`,
+          ].join("\n"),
+        },
+      };
+
+      let activeSample = "ready";
+      let pollTimer = null;
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function highlightJson(obj) {
+        const escaped = escapeHtml(JSON.stringify(obj, null, 2));
+        return escaped.replace(
+          /(&quot;(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\&])*?&quot;(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
+          (match) => {
+            if (match.startsWith("&quot;")) {
+              return match.endsWith(":")
+                ? `<span class="json-key">${match}</span>`
+                : `<span class="json-string">${match}</span>`;
+            }
+            if (match === "true" || match === "false") {
+              return `<span class="json-bool">${match}</span>`;
+            }
+            if (match === "null") {
+              return `<span class="json-null">${match}</span>`;
+            }
+            return `<span class="json-number">${match}</span>`;
+          }
+        );
+      }
+
+      function setPill(key, state, label) {
+        const el = pills[key];
+        const card = cards[key];
+        el.className = "status-indicator" + (state ? " " + state : "");
+        el.innerHTML = `<span class="dot"></span>${label}`;
+        card.className = "status-pill" + (state === "ok" ? " is-ok" : state === "err" ? " is-err" : "");
+      }
+
+      function formatTime(date) {
+        return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      }
+
+      async function checkLiveFallback() {
+        try {
+          const res = await fetch("/health/live", { cache: "no-store" });
+          return res.ok;
+        } catch {
+          return false;
+        }
+      }
+
+      async function pollStatus() {
+        refreshIcon.classList.add("spinning");
+        refreshBtn.disabled = true;
+        const start = performance.now();
+
+        try {
+          const res = await fetch("/health/ready", { cache: "no-store" });
+          const elapsed = Math.round(performance.now() - start);
+          statusLatency.textContent = `latency: ${elapsed} ms`;
+          statusUpdated.textContent = `updated: ${formatTime(new Date())}`;
+
+          if (res.ok) {
+            const data = await res.json();
+            const deps = data.dependencies || {};
+            if (data.environment) {
+              envBadge.textContent = `${data.environment} · v1.0.0`;
+            }
+
+            setPill("api", "ok", "Healthy");
+            setPill("db", deps.database === "ok" ? "ok" : "err", deps.database === "ok" ? "Healthy" : "Down");
+            setPill("redis", deps.redis === "ok" ? "ok" : "err", deps.redis === "ok" ? "Healthy" : "Down");
+            setPill("broker", deps.redis_broker === "ok" ? "ok" : "err", deps.redis_broker === "ok" ? "Healthy" : "Down");
+
+            const allOk = deps.database === "ok" && deps.redis === "ok" && deps.redis_broker === "ok";
+            heroDot.className = "eyebrow-dot " + (allOk ? "ok" : "err");
+            heroStatusText.textContent = allOk ? "All systems operational" : "Partial service degradation";
+            statusSummary.textContent = allOk
+              ? "PostgreSQL, cache Redis, and broker Redis all responded to readiness checks."
+              : "One or more backing dependencies reported an issue.";
+          } else {
+            const apiAlive = await checkLiveFallback();
+            setPill("api", apiAlive ? "ok" : "err", apiAlive ? "Live" : "Offline");
+            setPill("db", "err", "Degraded");
+            setPill("redis", "err", "Degraded");
+            setPill("broker", "err", "Degraded");
+
+            heroDot.className = "eyebrow-dot err";
+            heroStatusText.textContent = apiAlive ? "API live · dependency not ready (503)" : "Service unavailable";
+            statusSummary.textContent =
+              "/health/ready returned HTTP " + res.status + ". Individual dependency details are omitted from the public probe.";
+          }
+        } catch {
+          statusLatency.textContent = "latency: —";
+          statusUpdated.textContent = `updated: ${formatTime(new Date())}`;
+          Object.keys(pills).forEach((k) => setPill(k, "err", "Unreachable"));
+          heroDot.className = "eyebrow-dot err";
+          heroStatusText.textContent = "Unable to reach API";
+          statusSummary.textContent = "Network error while polling /health/ready.";
+        } finally {
+          refreshIcon.classList.remove("spinning");
+          refreshBtn.disabled = false;
+        }
+      }
+
+      let activeFlowKey = "full";
+      let pinnedIndex = null;
+      let hoveredIndex = null;
+
+      function roleChipClass(accent) {
+        if (accent === "admin") return "role-admin";
+        if (accent === "customer" || accent === "open") return "role-customer";
+        if (accent === "agent" || accent === "waiting") return "role-agent";
+        if (accent === "worker" || accent === "resolved") return "role-worker";
+        return "role-any";
+      }
+
+      const ICONS = {
+        auth: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        org: '<path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-4h6v4"/>',
+        team: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        ticket: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>',
+        search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+        branch: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+        worker: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+        trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+        db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+        send: '<path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+        shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+        check: '<polyline points="20 6 9 17 4 12"/>',
+        dot: '<circle cx="12" cy="12" r="4"/>',
+      };
+
+      function getNodeIcon(title, num) {
+        const key = (num + " " + title).toLowerCase();
+        if (key.includes("register") || key.includes("jwt")) return ICONS.auth;
+        if (key.includes("org")) return ICONS.org;
+        if (key.includes("team") || key.includes("member")) return ICONS.team;
+        if (key.includes("ticket") || key.includes("open")) return ICONS.ticket;
+        if (key.includes("search") || key.includes("scan")) return ICONS.search;
+        if (key.includes("status") || key.includes("progress")) return ICONS.branch;
+        if (key.includes("cron") || key.includes("scheduler") || key.includes("waiting")) return ICONS.worker;
+        if (key.includes("delete") || key.includes("closed")) return ICONS.trash;
+        if (key.includes("tx") || key.includes("insert") || key.includes("fk") || key.includes("cache")) return ICONS.db;
+        if (key.includes("kiq") || key.includes("alert") || key.includes("sign") || key.includes("outbox")) return ICONS.send;
+        if (key.includes("claim") || key.includes("sweep") || key.includes("retry")) return ICONS.bolt;
+        if (key.includes("resolved")) return ICONS.check;
+        return ICONS.shield;
+      }
+
+      function arrowSvg(arrowIdx) {
+        return (
+          `<span class="fc-arrow" data-arrow="${arrowIdx}" aria-hidden="true">` +
+          `<svg viewBox="0 0 40 24">` +
+          `<line class="fc-line" x1="2" y1="12" x2="30" y2="12" />` +
+          `<polygon class="fc-head" points="30,7.5 38,12 30,16.5" />` +
+          `</svg>` +
+          `</span>`
+        );
+      }
+
+      function updateScrollAffordances() {
+        const maxScroll = flowScrollEl.scrollWidth - flowScrollEl.clientWidth;
+        const canLeft = flowScrollEl.scrollLeft > 8;
+        const canRight = maxScroll - flowScrollEl.scrollLeft > 8;
+        flowFadeLeftEl.classList.toggle("visible", canLeft);
+        flowFadeRightEl.classList.toggle("visible", canRight);
+        flowPrevScrollBtn.classList.toggle("visible", canLeft);
+        flowNextScrollBtn.classList.toggle("visible", canRight);
+      }
+
+      flowPrevScrollBtn.addEventListener("click", () => {
+        flowScrollEl.scrollBy({ left: -260, behavior: "smooth" });
+      });
+      flowNextScrollBtn.addEventListener("click", () => {
+        flowScrollEl.scrollBy({ left: 260, behavior: "smooth" });
+      });
+      flowScrollEl.addEventListener("scroll", updateScrollAffordances, { passive: true });
+      window.addEventListener("resize", updateScrollAffordances);
+
+      function updateNodeStates() {
+        const displayIdx = hoveredIndex !== null ? hoveredIndex : pinnedIndex;
+        const buttons = flowRailEl.querySelectorAll(".fc-node");
+        buttons.forEach((btn) => {
+          const idx = Number(btn.dataset.index);
+          btn.classList.toggle("is-active", idx === displayIdx);
+          btn.classList.toggle("is-pinned", idx === pinnedIndex);
+          btn.setAttribute("aria-expanded", String(idx === displayIdx));
+        });
+        flowRailEl.querySelectorAll(".fc-arrow").forEach((arrow) => {
+          const aIdx = Number(arrow.dataset.arrow);
+          const lit = displayIdx !== null && (aIdx === displayIdx || aIdx === displayIdx + 1);
+          arrow.classList.toggle("is-lit", lit);
+        });
+      }
+
+      function renderInspector() {
+        const flow = flows[activeFlowKey];
+        const idx = hoveredIndex !== null ? hoveredIndex : pinnedIndex;
+
+        if (idx === null || !flow.nodes[idx]) {
+          flowInspectorEl.className = "flow-inspector is-empty";
+          flowInspectorEl.removeAttribute("data-accent");
+          flowInspectorEl.innerHTML =
+            `<span>Hover or click any node in the flowchart above to pop up its explanation, API route, and database/Redis behavior.</span>` +
+            `<button type="button" class="btn btn-secondary btn-sm" id="inspectFirstBtn">Inspect step 1 →</button>`;
+          const firstBtn = document.getElementById("inspectFirstBtn");
+          if (firstBtn) {
+            firstBtn.addEventListener("click", () => {
+              pinnedIndex = 0;
+              hoveredIndex = null;
+              updateNodeStates();
+              renderInspector();
+            });
+          }
+          return;
+        }
+
+        const node = flow.nodes[idx];
+        const isPinned = pinnedIndex === idx && hoveredIndex === null;
+        flowInspectorEl.className = "flow-inspector";
+        flowInspectorEl.setAttribute("data-accent", node.accent);
+        const dotsHtml = flow.nodes
+          .map(
+            (_, dIdx) =>
+              `<button type="button" class="fi-dot${dIdx === idx ? " active" : ""}" data-jump="${dIdx}" aria-label="Jump to step ${dIdx + 1}"></button>`
+          )
+          .join("");
+
+        flowInspectorEl.innerHTML =
+          `<div class="fi-top">` +
+          `<div class="fi-title-group">` +
+          `<span class="fi-num">${escapeHtml(node.num)}</span>` +
+          `<h3 class="fi-title">${escapeHtml(node.title)}</h3>` +
+          `<span class="role-chip ${roleChipClass(node.accent)}">${escapeHtml(node.role)}</span>` +
+          `</div>` +
+          `<div class="fi-controls">` +
+          `<span class="fi-mode${isPinned ? " pinned" : ""}">${isPinned ? "Pinned" : "Preview · click to pin"}</span>` +
+          (pinnedIndex !== null
+            ? `<button type="button" class="fi-close" id="fiCloseBtn" aria-label="Close explanation">&times;</button>`
+            : "") +
+          `</div>` +
+          `</div>` +
+          `<div class="fi-route-row">` +
+          `<div class="fi-route">${escapeHtml(node.route)}</div>` +
+          `<button type="button" class="fi-copy" id="fiCopyRouteBtn">Copy route</button>` +
+          `</div>` +
+          `<p class="fi-desc">${escapeHtml(node.desc)}</p>` +
+          `<div class="fi-footer">` +
+          `<div class="fi-tags">${node.tags.map((t) => `<span class="fi-tag">${escapeHtml(t)}</span>`).join("")}</div>` +
+          `<div class="fi-nav">` +
+          `<div class="fi-dots" aria-label="Step progress">${dotsHtml}</div>` +
+          `<button type="button" class="btn btn-secondary btn-sm" id="fiPrevBtn"${idx === 0 ? " disabled" : ""}>← Prev</button>` +
+          `<button type="button" class="btn btn-secondary btn-sm" id="fiNextBtn"${idx === flow.nodes.length - 1 ? " disabled" : ""}>Next →</button>` +
+          `</div>` +
+          `</div>`;
+
+        const copyBtn = document.getElementById("fiCopyRouteBtn");
+        if (copyBtn) {
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(node.route);
+              copyBtn.textContent = "Copied";
+              setTimeout(() => { copyBtn.textContent = "Copy route"; }, 1200);
+            } catch {
+              copyBtn.textContent = "Copy failed";
+            }
+          });
+        }
+
+        flowInspectorEl.querySelectorAll("[data-jump]").forEach((dot) => {
+          dot.addEventListener("click", () => {
+            pinnedIndex = Number(dot.dataset.jump);
+            hoveredIndex = null;
+            updateNodeStates();
+            renderInspector();
+            const target = flowRailEl.querySelector(`[data-index="${pinnedIndex}"]`);
+            if (target) target.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+          });
+        });
+
+        const closeBtn = document.getElementById("fiCloseBtn");
+        if (closeBtn) {
+          closeBtn.addEventListener("click", () => {
+            pinnedIndex = null;
+            hoveredIndex = null;
+            updateNodeStates();
+            renderInspector();
+          });
+        }
+
+        const prevBtn = document.getElementById("fiPrevBtn");
+        const nextBtn = document.getElementById("fiNextBtn");
+        if (prevBtn) {
+          prevBtn.addEventListener("click", () => {
+            pinnedIndex = Math.max(0, idx - 1);
+            hoveredIndex = null;
+            updateNodeStates();
+            renderInspector();
+            const target = flowRailEl.querySelector(`[data-index="${pinnedIndex}"]`);
+            if (target) target.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+          });
+        }
+        if (nextBtn) {
+          nextBtn.addEventListener("click", () => {
+            pinnedIndex = Math.min(flow.nodes.length - 1, idx + 1);
+            hoveredIndex = null;
+            updateNodeStates();
+            renderInspector();
+            const target = flowRailEl.querySelector(`[data-index="${pinnedIndex}"]`);
+            if (target) target.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+          });
+        }
+      }
+
+      function renderFlow(flowKey) {
+        activeFlowKey = flowKey;
+        pinnedIndex = null;
+        hoveredIndex = null;
+
+        const flow = flows[flowKey];
+        const parts = [`<span class="fc-endpoint-pill start">${escapeHtml(flow.startLabel)}</span>`, arrowSvg(0)];
+
+        flow.nodes.forEach((node, idx) => {
+          parts.push(
+            `<button type="button" class="fc-node" data-index="${idx}" data-accent="${escapeHtml(node.accent)}" aria-expanded="false">` +
+            `<div class="fc-node-top">` +
+            `<span class="fc-node-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${getNodeIcon(node.title, node.num)}</svg></span>` +
+            `<span class="role-chip ${roleChipClass(node.accent)}">${escapeHtml(node.role)}</span>` +
+            `</div>` +
+            `<div class="fc-mid">` +
+            `<span class="fc-num">${escapeHtml(node.num)}</span>` +
+            `<div class="fc-title">${escapeHtml(node.title)}</div>` +
+            `</div>` +
+            `<div class="fc-hint"><span>Inspect details</span><span>↗</span></div>` +
+            `</button>`
+          );
+          if (idx < flow.nodes.length - 1) {
+            parts.push(arrowSvg(idx + 1));
+          }
+        });
+
+        parts.push(arrowSvg(flow.nodes.length), `<span class="fc-endpoint-pill end">${escapeHtml(flow.endLabel)}</span>`);
+        flowRailEl.innerHTML = parts.join("");
+        flowScrollEl.scrollLeft = 0;
+
+        if (flow.branches && flow.branches.length) {
+          flowBranchesEl.hidden = false;
+          flowBranchesEl.innerHTML = flow.branches
+            .map((b) => `<span class="fc-branch-chip">↺ ${escapeHtml(b.text)} <strong>${escapeHtml(b.note)}</strong></span>`)
+            .join("");
+        } else {
+          flowBranchesEl.hidden = true;
+          flowBranchesEl.innerHTML = "";
+        }
+
+        flowRailEl.querySelectorAll(".fc-node").forEach((btn) => {
+          const idx = Number(btn.dataset.index);
+          btn.addEventListener("mouseenter", () => {
+            hoveredIndex = idx;
+            updateNodeStates();
+            renderInspector();
+          });
+          btn.addEventListener("focus", () => {
+            hoveredIndex = idx;
+            updateNodeStates();
+            renderInspector();
+          });
+          btn.addEventListener("click", () => {
+            pinnedIndex = pinnedIndex === idx ? null : idx;
+            hoveredIndex = null;
+            updateNodeStates();
+            renderInspector();
+          });
+        });
+
+        flowBadgeEl.textContent = flow.badge;
+        flowCaptionEl.textContent = flow.caption;
+        updateNodeStates();
+        renderInspector();
+        requestAnimationFrame(updateScrollAffordances);
+      }
+
+      flowRailEl.addEventListener("mouseleave", () => {
+        if (hoveredIndex !== null) {
+          hoveredIndex = null;
+          updateNodeStates();
+          renderInspector();
+        }
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && (pinnedIndex !== null || hoveredIndex !== null)) {
+          pinnedIndex = null;
+          hoveredIndex = null;
+          updateNodeStates();
+          renderInspector();
+        }
+      });
+
+      flowButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          flowButtons.forEach((t) => {
+            const isActive = t === btn;
+            t.classList.toggle("active", isActive);
+            t.setAttribute("aria-selected", String(isActive));
+          });
+          renderFlow(btn.dataset.flow);
+        });
+      });
+
+      function renderSample() {
+        const sample = samples[activeSample];
+        curlPreview.textContent = sample.curl;
+        runSampleBtn.hidden = !sample.runnable;
+        responsePane.hidden = true;
+      }
+
+      sampleButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeSample = btn.dataset.sample;
+          sampleButtons.forEach((t) => {
+            const isActive = t === btn;
+            t.classList.toggle("active", isActive);
+            t.setAttribute("aria-selected", String(isActive));
+          });
+          renderSample();
+        });
+      });
+
+      copyCurlBtn.addEventListener("click", async () => {
+        const text = samples[activeSample].curl;
+        try {
+          await navigator.clipboard.writeText(text);
+          copyCurlBtn.textContent = "Copied";
+          setTimeout(() => { copyCurlBtn.textContent = "Copy cURL"; }, 1400);
+        } catch {
+          copyCurlBtn.textContent = "Select to copy";
+          setTimeout(() => { copyCurlBtn.textContent = "Copy cURL"; }, 1600);
+        }
+      });
+
+      runSampleBtn.addEventListener("click", async () => {
+        const sample = samples[activeSample];
+        if (!sample.runnable) return;
+
+        runSampleBtn.disabled = true;
+        runSampleBtn.textContent = "Running...";
+        responsePane.hidden = false;
+        respStatus.className = "resp-status";
+        respStatus.textContent = "Requesting...";
+        respMetaRight.textContent = "";
+        respBody.textContent = "";
+
+        const start = performance.now();
+        try {
+          const res = await fetch(sample.path, { cache: "no-store" });
+          const elapsed = Math.round(performance.now() - start);
+          const reqId = res.headers.get("x-request-id") || "—";
+          const rawText = await res.text();
+
+          respStatus.className = "resp-status " + (res.ok ? "ok" : "err");
+          respStatus.textContent = `HTTP ${res.status} ${res.statusText}`;
+          respMetaRight.textContent = `${elapsed} ms · X-Request-ID: ${reqId}`;
+
+          try {
+            respBody.innerHTML = highlightJson(JSON.parse(rawText));
+          } catch {
+            respBody.textContent = rawText;
+          }
+        } catch (err) {
+          respStatus.className = "resp-status err";
+          respStatus.textContent = "Request failed";
+          respMetaRight.textContent = "";
+          respBody.textContent = String(err);
+        } finally {
+          runSampleBtn.disabled = false;
+          runSampleBtn.textContent = "Run Request";
+        }
+      });
+
+      refreshBtn.addEventListener("click", pollStatus);
+
+      function startPolling() {
+        stopPolling();
+        pollTimer = setInterval(() => {
+          if (document.visibilityState === "visible") {
+            pollStatus();
+          }
+        }, POLL_INTERVAL_MS);
+      }
+
+      function stopPolling() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          pollStatus();
+        }
+      });
+
+      // Subtle section reveal respecting reduced motion
+      const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!prefersReduced && "IntersectionObserver" in window) {
+        const reveals = document.querySelectorAll(".reveal");
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                entry.target.classList.add("is-visible");
+                observer.unobserve(entry.target);
+              }
+            });
+          },
+          { threshold: 0.08, rootMargin: "0px 0px -30px 0px" }
+        );
+        reveals.forEach((el) => {
+          el.classList.add("is-armed");
+          observer.observe(el);
+        });
+      }
+
+      renderFlow("full");
+      renderSample();
+      pollStatus();
+      startPolling();
+    })();
+  </script>
+</body>
+</html>

@@ -7,10 +7,12 @@ startup and shutdown operations.
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import sentry_sdk
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import text
@@ -108,6 +110,14 @@ app.add_middleware(RequestLoggingMiddleware)
 
 register_exception_handlers(app)
 app.include_router(api_router)
+
+LANDING_PAGE_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+async def landing_page() -> FileResponse:
+    """Serve the single-page PulseDesk status and API entry point."""
+    return FileResponse(LANDING_PAGE_PATH, media_type="text/html")
 
 
 @app.get("/health/live")
