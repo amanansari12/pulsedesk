@@ -1,6 +1,6 @@
 """Repository for SLA breach database operations."""
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -89,7 +89,7 @@ class SLABreachRepository:
         statement = (
             insert(SLABreach)
             .values(
-                id=breach.id,
+                id=breach.id or uuid4(),
                 organization_id=breach.organization_id,
                 ticket_id=breach.ticket_id,
                 breach_type=breach.breach_type,

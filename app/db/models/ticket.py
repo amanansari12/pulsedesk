@@ -82,6 +82,22 @@ class Ticket(Base):
             "search_vector",
             postgresql_using="gin",
         ),
+        Index(
+            "ix_tickets_resolution_due",
+            "resolution_due_at",
+            postgresql_where=text(
+                "status NOT IN ('resolved', 'closed') AND deleted_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_tickets_first_response_due",
+            "first_response_due_at",
+            postgresql_where=text(
+                "first_response_at IS NULL "
+                "AND status NOT IN ('resolved', 'closed') "
+                "AND deleted_at IS NULL"
+            ),
+        ),
     )
 
     # Unique identifier for each ticket.

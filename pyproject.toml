@@ -30,3 +30,6 @@ dev = [
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+markers = [
+    "broker_integration: tests requiring a real Redis Streams broker (run with TASKIQ_BROKER=redis)",
+]

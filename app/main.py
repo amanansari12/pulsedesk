@@ -18,8 +18,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.exception_handlers import register_exception_handlers
 from app.api.v1.router import api_router
 from app.config import settings
+from app.core.logging import configure_logging
+from app.core.middleware import RequestLoggingMiddleware
 from app.db.session import engine
 from app.workers.broker import broker
+
+configure_logging()
 
 
 @asynccontextmanager
@@ -84,6 +88,7 @@ app.add_middleware(
         "Content-Type",
     ],
 )
+app.add_middleware(RequestLoggingMiddleware)
 
 register_exception_handlers(app)
 app.include_router(api_router)
