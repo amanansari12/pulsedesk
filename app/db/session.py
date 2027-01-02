@@ -1,8 +1,5 @@
 """
 Database engine and session management for PulseDesk.
-
-The application uses the pooled PostgreSQL URL when connecting to Neon.
-Local development and CI can use regular SQLAlchemy connection pooling.
 """
 
 from collections.abc import AsyncGenerator
@@ -12,42 +9,35 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+from app.db.connection import prepare_asyncpg_connection
 
 
 def _build_engine():
-    """
-    Build the asynchronous SQLAlchemy engine.
+    """Build the asynchronous SQLAlchemy engine."""
 
-    Neon pooled endpoints use PgBouncer transaction pooling.
-    NullPool prevents SQLAlchemy from retaining client connections,
-    while unique prepared statement names avoid collisions.
+    database_url, connect_args = prepare_asyncpg_connection(settings.database_url)
 
-    Non-pooled connections use SQLAlchemy's normal connection pool.
-    """
-
-    database_url = settings.database_url
-
+    # Neon pooled endpoints use PgBouncer transaction pooling.
     if "-pooler." in database_url:
+        connect_args["prepared_statement_name_func"] = lambda: f"__asyncpg_{uuid4()}__"
+
         return create_async_engine(
             database_url,
             echo=False,
             poolclass=NullPool,
-            connect_args={
-                "prepared_statement_name_func": (lambda: f"__asyncpg_{uuid4()}__"),
-            },
+            connect_args=connect_args,
         )
 
     return create_async_engine(
         database_url,
         echo=False,
         pool_pre_ping=True,
+        connect_args=connect_args,
     )
 
 
-# Create the database engine once per application process.
 engine = _build_engine()
 
-# Factory for generating asynchronous database sessions.
 async_session_factory = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -56,11 +46,7 @@ async_session_factory = async_sessionmaker(
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession]:
-    """
-    Provide an asynchronous database session for a FastAPI request.
+    """Provide an asynchronous database session for a request."""
 
-    Each request receives its own session, which is closed automatically
-    when the request finishes.
-    """
     async with async_session_factory() as session:
         yield session

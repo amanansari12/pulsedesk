@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.config import settings
 from app.db import models as _models  # noqa: F401
 from app.db.base import Base
+from app.db.connection import prepare_asyncpg_connection
 
 config = context.config
 
@@ -21,8 +22,10 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Run migrations without creating a database connection."""
 
+    migration_url, _ = prepare_asyncpg_connection(settings.migration_database_url)
+
     context.configure(
-        url=settings.migration_database_url,
+        url=migration_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -47,9 +50,14 @@ def do_run_migrations(connection: Connection) -> None:
 async def run_async_migrations() -> None:
     """Run migrations using an asynchronous database connection."""
 
+    migration_url, connect_args = prepare_asyncpg_connection(
+        settings.migration_database_url
+    )
+
     connectable = create_async_engine(
-        settings.migration_database_url,
+        migration_url,
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     try:
