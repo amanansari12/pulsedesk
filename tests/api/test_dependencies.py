@@ -58,15 +58,17 @@ async def test_get_current_user_rejects_invalid_token() -> None:
 
     session = AsyncMock(spec=AsyncSession)
 
-    with patch(
-        "app.api.dependencies.decode_token",
-        side_effect=InvalidTokenError("Invalid token."),
+    with (
+        patch(
+            "app.api.dependencies.decode_token",
+            side_effect=InvalidTokenError("Invalid token."),
+        ),
+        pytest.raises(HTTPException) as exc_info,
     ):
-        with pytest.raises(HTTPException) as exc_info:
-            await get_current_user(
-                credentials=credentials,
-                session=session,
-            )
+        await get_current_user(
+            credentials=credentials,
+            session=session,
+        )
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == ("Invalid or expired access token.")
@@ -83,15 +85,17 @@ async def test_get_current_user_rejects_malformed_user_id() -> None:
 
     session = AsyncMock(spec=AsyncSession)
 
-    with patch(
-        "app.api.dependencies.decode_token",
-        return_value={"sub": "invalid-uuid"},
+    with (
+        patch(
+            "app.api.dependencies.decode_token",
+            return_value={"sub": "invalid-uuid"},
+        ),
+        pytest.raises(HTTPException) as exc_info,
     ):
-        with pytest.raises(HTTPException) as exc_info:
-            await get_current_user(
-                credentials=credentials,
-                session=session,
-            )
+        await get_current_user(
+            credentials=credentials,
+            session=session,
+        )
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == ("Invalid or expired access token.")

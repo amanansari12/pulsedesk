@@ -180,11 +180,14 @@ async def test_create_organization_successfully(
     assert created_membership.role == OrganizationRole.ADMIN
 
     assert sla_policy_repository.create.await_count == 2
-    created_policies = [
-        c.args[0] for c in sla_policy_repository.create.await_args_list
-    ]
+    created_policies = [c.args[0] for c in sla_policy_repository.create.await_args_list]
     assert [
-        (p.organization_id, p.priority.value, p.first_response_minutes, p.resolution_minutes)
+        (
+            p.organization_id,
+            p.priority.value,
+            p.first_response_minutes,
+            p.resolution_minutes,
+        )
         for p in created_policies
     ] == [
         (organization.id, "high", 30, 240),

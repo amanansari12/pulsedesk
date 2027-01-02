@@ -297,9 +297,7 @@ async def _cleanup(
             and any(did in json.dumps(fields) for did in delivery_strs)
         ]
         if entry_ids:
-            deleted_broker_entries = int(
-                await broker_redis.xdel("taskiq", *entry_ids)
-            )
+            deleted_broker_entries = int(await broker_redis.xdel("taskiq", *entry_ids))
 
     print(
         f"Cleanup complete: {len(unique_org_ids)} org(s), "
@@ -1253,28 +1251,138 @@ async def run_e2e(base_url: str, timeout: float, keep_data: bool) -> int:
                     tuple[str, str, str, dict[str, Any] | None]
                 ] = [
                     ("GET org A", "GET", f"/api/v1/organizations/{org_a_id}", None),
-                    ("GET org A members", "GET", f"/api/v1/organizations/{org_a_id}/members", None),
-                    ("POST org A member", "POST", f"/api/v1/organizations/{org_a_id}/members", {"email": users["admin_b"]["email"], "role": "admin"}),
-                    ("PATCH org A member", "PATCH", f"/api/v1/organizations/{org_a_id}/members/{users['agent_a']['id']}", {"role": "customer"}),
-                    ("GET org A SLA", "GET", f"/api/v1/organizations/{org_a_id}/sla-policies", None),
-                    ("PATCH org A SLA", "PATCH", f"/api/v1/organizations/{org_a_id}/sla-policies/high", {"first_response_minutes": 1}),
-                    ("GET org A tickets", "GET", f"/api/v1/organizations/{org_a_id}/tickets", None),
-                    ("POST org A ticket", "POST", f"/api/v1/organizations/{org_a_id}/tickets", {"title": "Injected", "description": "Bad", "priority": "high"}),
-                    ("GET org A ticket", "GET", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}", None),
-                    ("PATCH org A ticket", "PATCH", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}", {"title": "Hijacked"}),
-                    ("DELETE org A ticket", "DELETE", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}", None),
-                    ("POST org A assign", "POST", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/assign", {"assigned_to": users["admin_b"]["id"]}),
-                    ("GET org A comments", "GET", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments", None),
-                    ("POST org A comment", "POST", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments", {"body": "Cross-tenant injection"}),
-                    ("POST org A tag", "POST", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/tags", {"name": "hijack"}),
-                    ("DELETE org A tag", "DELETE", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/tags/{tag_id}", None),
-                    ("GET org A events", "GET", f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/events", None),
-                    ("GET org A webhooks", "GET", f"/api/v1/organizations/{org_a_id}/webhooks", None),
-                    ("POST org A webhook", "POST", f"/api/v1/organizations/{org_a_id}/webhooks", {"url": WEBHOOK_TEST_URL, "event_types": ["ticket.created"]}),
-                    ("PATCH org A webhook", "PATCH", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}", {"is_active": False}),
-                    ("DELETE org A webhook", "DELETE", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}", None),
-                    ("GET org A deliveries", "GET", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries", None),
-                    ("POST org A retry", "POST", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry", None),
+                    (
+                        "GET org A members",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/members",
+                        None,
+                    ),
+                    (
+                        "POST org A member",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/members",
+                        {"email": users["admin_b"]["email"], "role": "admin"},
+                    ),
+                    (
+                        "PATCH org A member",
+                        "PATCH",
+                        f"/api/v1/organizations/{org_a_id}/members/{users['agent_a']['id']}",
+                        {"role": "customer"},
+                    ),
+                    (
+                        "GET org A SLA",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/sla-policies",
+                        None,
+                    ),
+                    (
+                        "PATCH org A SLA",
+                        "PATCH",
+                        f"/api/v1/organizations/{org_a_id}/sla-policies/high",
+                        {"first_response_minutes": 1},
+                    ),
+                    (
+                        "GET org A tickets",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/tickets",
+                        None,
+                    ),
+                    (
+                        "POST org A ticket",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/tickets",
+                        {"title": "Injected", "description": "Bad", "priority": "high"},
+                    ),
+                    (
+                        "GET org A ticket",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}",
+                        None,
+                    ),
+                    (
+                        "PATCH org A ticket",
+                        "PATCH",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}",
+                        {"title": "Hijacked"},
+                    ),
+                    (
+                        "DELETE org A ticket",
+                        "DELETE",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}",
+                        None,
+                    ),
+                    (
+                        "POST org A assign",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/assign",
+                        {"assigned_to": users["admin_b"]["id"]},
+                    ),
+                    (
+                        "GET org A comments",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments",
+                        None,
+                    ),
+                    (
+                        "POST org A comment",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments",
+                        {"body": "Cross-tenant injection"},
+                    ),
+                    (
+                        "POST org A tag",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/tags",
+                        {"name": "hijack"},
+                    ),
+                    (
+                        "DELETE org A tag",
+                        "DELETE",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/tags/{tag_id}",
+                        None,
+                    ),
+                    (
+                        "GET org A events",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/events",
+                        None,
+                    ),
+                    (
+                        "GET org A webhooks",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/webhooks",
+                        None,
+                    ),
+                    (
+                        "POST org A webhook",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/webhooks",
+                        {"url": WEBHOOK_TEST_URL, "event_types": ["ticket.created"]},
+                    ),
+                    (
+                        "PATCH org A webhook",
+                        "PATCH",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}",
+                        {"is_active": False},
+                    ),
+                    (
+                        "DELETE org A webhook",
+                        "DELETE",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}",
+                        None,
+                    ),
+                    (
+                        "GET org A deliveries",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries",
+                        None,
+                    ),
+                    (
+                        "POST org A retry",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry",
+                        None,
+                    ),
                 ]
                 for label, method, url, payload in cross_tenant_requests:
                     resp = await client.request(method, url, headers=hb, json=payload)
@@ -1290,11 +1398,36 @@ async def run_e2e(base_url: str, timeout: float, keep_data: bool) -> int:
 
                 # Cross-endpoint & cross-tenant ID mix-ups inside Org A's URL.
                 mixup_requests: list[tuple[str, str, str, dict[str, Any] | None]] = [
-                    ("Org B webhook_id in Org A PATCH", "PATCH", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}", {"is_active": False}),
-                    ("Org B webhook_id in Org A DELETE", "DELETE", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}", None),
-                    ("Org B webhook_id in Org A deliveries", "GET", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}/deliveries", None),
-                    ("Org B delivery_id in Org A retry", "POST", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries/{delivery_b_id}/retry", None),
-                    ("Org A delivery A1 under Org A webhook A2", "POST", f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_a2_id}/deliveries/{delivery_id}/retry", None),
+                    (
+                        "Org B webhook_id in Org A PATCH",
+                        "PATCH",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}",
+                        {"is_active": False},
+                    ),
+                    (
+                        "Org B webhook_id in Org A DELETE",
+                        "DELETE",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}",
+                        None,
+                    ),
+                    (
+                        "Org B webhook_id in Org A deliveries",
+                        "GET",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_b_id}/deliveries",
+                        None,
+                    ),
+                    (
+                        "Org B delivery_id in Org A retry",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_id}/deliveries/{delivery_b_id}/retry",
+                        None,
+                    ),
+                    (
+                        "Org A delivery A1 under Org A webhook A2",
+                        "POST",
+                        f"/api/v1/organizations/{org_a_id}/webhooks/{webhook_a2_id}/deliveries/{delivery_id}/retry",
+                        None,
+                    ),
                 ]
                 for label, method, url, payload in mixup_requests:
                     resp = await client.request(method, url, headers=ha, json=payload)
@@ -1337,10 +1470,35 @@ async def run_e2e(base_url: str, timeout: float, keep_data: bool) -> int:
                 ctx.assert_true(agent_list.json()["total"] == 2, "agent sees 2 tickets")
 
                 for label, coro in (
-                    ("get ticket", client.get(f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}", headers=h_c2)),
-                    ("get comments", client.get(f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments", headers=h_c2)),
-                    ("post comment", client.post(f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments", headers=h_c2, json={"body": "Snooping"})),
-                    ("get events", client.get(f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/events", headers=h_c2)),
+                    (
+                        "get ticket",
+                        client.get(
+                            f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}",
+                            headers=h_c2,
+                        ),
+                    ),
+                    (
+                        "get comments",
+                        client.get(
+                            f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments",
+                            headers=h_c2,
+                        ),
+                    ),
+                    (
+                        "post comment",
+                        client.post(
+                            f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/comments",
+                            headers=h_c2,
+                            json={"body": "Snooping"},
+                        ),
+                    ),
+                    (
+                        "get events",
+                        client.get(
+                            f"/api/v1/organizations/{org_a_id}/tickets/{ticket_id}/events",
+                            headers=h_c2,
+                        ),
+                    ),
                 ):
                     resp = await coro
                     ctx.assert_status(resp, 404, f"other customer {label}")
@@ -1801,9 +1959,7 @@ async def run_e2e(base_url: str, timeout: float, keep_data: bool) -> int:
                 dispatched: list[UUID] = []
 
                 class FakeDispatcher:
-                    async def enqueue_webhook_delivery(
-                        self, delivery_id: UUID
-                    ) -> None:
+                    async def enqueue_webhook_delivery(self, delivery_id: UUID) -> None:
                         dispatched.append(delivery_id)
 
                 tasks.async_session_factory = temp_factory
@@ -1945,7 +2101,9 @@ async def run_e2e(base_url: str, timeout: float, keep_data: bool) -> int:
         s_fail = len(stage_results) - s_pass
         s_ms = round(sum(r.duration_ms for r in stage_results), 1)
         state = "OK  " if s_fail == 0 else "FAIL"
-        print(f"  [{state}] {stage_name:<52} {s_pass}/{len(stage_results)}  ({s_ms} ms)")
+        print(
+            f"  [{state}] {stage_name:<52} {s_pass}/{len(stage_results)}  ({s_ms} ms)"
+        )
 
     print("-" * 76)
     print(

@@ -126,9 +126,7 @@ async def clear_data(
 
         table_list = ", ".join(f'"{table}"' for table in DATA_TABLES)
         async with conn.transaction():
-            await conn.execute(
-                f"TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE"
-            )
+            await conn.execute(f"TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE")
 
         after_counts = await _get_row_counts(conn)
         remaining = sum(after_counts.values())

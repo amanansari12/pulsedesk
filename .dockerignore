@@ -1,0 +1,60 @@
+
+# Git
+.git/
+.github/
+
+# Python environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Secrets
+.env
+.env.*
+
+# Tests and coverage
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Python packaging
+build/
+dist/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Local Docker data
+docker-data/
+docker-volumes/
+
+# Exclude local demo and agent files
+/demo/
+/skills-lock.json
+/.agents/
+
+# Temporary files
+*.tmp
+*.bak

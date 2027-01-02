@@ -533,21 +533,31 @@ async def test_sla_breach_check_is_idempotent_on_real_postgres(
 
     async with pg_session_factory() as session:
         breaches = (
-            await session.execute(
-                text("SELECT breach_type FROM sla_breaches ORDER BY breach_type")
-            )
-        ).scalars().all()
-        events = (
-            await session.execute(
-                text(
-                    "SELECT id FROM ticket_events "
-                    "WHERE event_type = 'ticket.sla_breached'"
+            (
+                await session.execute(
+                    text("SELECT breach_type FROM sla_breaches ORDER BY breach_type")
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
+        events = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT id FROM ticket_events "
+                        "WHERE event_type = 'ticket.sla_breached'"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         deliveries = (
-            await session.execute(text("SELECT id FROM webhook_deliveries"))
-        ).scalars().all()
+            (await session.execute(text("SELECT id FROM webhook_deliveries")))
+            .scalars()
+            .all()
+        )
 
     assert breaches == ["first_response", "resolution"]
     assert len(events) == 2
