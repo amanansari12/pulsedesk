@@ -8,9 +8,9 @@ Displays live stage-by-stage progress, verifies persisted DB and Redis state,
 cleans up all created test data automatically, and prints a summary report.
 
 Usage:
-    uv run python scripts/e2e_test.py
-    uv run python scripts/e2e_test.py --base-url http://localhost:8000
-    uv run python scripts/e2e_test.py --keep-data
+    uv run python tests/e2e_test.py
+    uv run python tests/e2e_test.py --base-url http://localhost:8000
+    uv run python tests/e2e_test.py --keep-data
 """
 
 import argparse
@@ -29,11 +29,7 @@ from uuid import UUID, uuid4
 import asyncpg  # type: ignore[import-untyped]
 import httpx
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
