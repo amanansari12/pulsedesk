@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
