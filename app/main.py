@@ -8,6 +8,7 @@ startup and shutdown operations.
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import sentry_sdk
 from fastapi import FastAPI, HTTPException, Request, status
@@ -135,6 +136,39 @@ async def health_check():
     }
 
 
+def _redis_target(url: str) -> tuple[str, str | None, int | None, str]:
+    """Extract normalized non-secret identity fields for a Redis URL."""
+    parsed = urlparse(url.strip())
+    db = parsed.path.lstrip("/") or "0"
+    return (parsed.scheme, parsed.hostname, parsed.port, db)
+
+
+def _describe_redis_topology() -> tuple[bool, str, str]:
+    """Describe cache and broker Redis roles from ENV without exposing secrets."""
+    cache = _redis_target(settings.redis_cache_url)
+    broker = _redis_target(settings.redis_broker_url)
+
+    if cache == broker:
+        return (
+            True,
+            "Shared Redis · Cache & limits",
+            "Shared Redis · Taskiq streams",
+        )
+
+    if cache[:3] == broker[:3]:
+        return (
+            False,
+            f"DB {cache[3]} · Cache & limits",
+            f"DB {broker[3]} · Taskiq streams",
+        )
+
+    return (
+        False,
+        "Dedicated Redis · Cache & limits",
+        "Dedicated Redis · Taskiq streams",
+    )
+
+
 @app.get("/health/ready")
 async def readiness_check(request: Request):
     """
@@ -162,12 +196,18 @@ async def readiness_check(request: Request):
             detail="Service is not ready.",
         )
 
+    redis_shared, redis_cache_role, redis_broker_role = _describe_redis_topology()
+
     return {
         "status": "ok",
         "environment": settings.environment,
+        "version": app.version,
         "dependencies": {
             "database": "ok",
             "redis": "ok",
             "redis_broker": "ok",
         },
+        "redis_shared": redis_shared,
+        "redis_cache_role": redis_cache_role,
+        "redis_broker_role": redis_broker_role,
     }

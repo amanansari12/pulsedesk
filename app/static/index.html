@@ -1864,7 +1864,7 @@
               <span class="status-name">Redis Cache</span>
               <span id="pill-redis" class="status-indicator"><span class="dot"></span>Checking</span>
             </div>
-            <span class="status-role">DB 0 · Cache &amp; limits</span>
+            <span id="role-redis" class="status-role">Cache &amp; limits</span>
           </div>
 
           <div id="card-broker" class="status-pill">
@@ -1872,7 +1872,7 @@
               <span class="status-name">Redis Broker</span>
               <span id="pill-broker" class="status-indicator"><span class="dot"></span>Checking</span>
             </div>
-            <span class="status-role">DB 1 · Taskiq streams</span>
+            <span id="role-broker" class="status-role">Taskiq streams</span>
           </div>
         </div>
 
@@ -2278,6 +2278,10 @@
         redis: document.getElementById("card-redis"),
         broker: document.getElementById("card-broker"),
       };
+      const roles = {
+        redis: document.getElementById("role-redis"),
+        broker: document.getElementById("role-broker"),
+      };
       const heroDot = document.getElementById("heroDot");
       const heroStatusText = document.getElementById("heroStatusText");
       const envBadge = document.getElementById("envBadge");
@@ -2322,7 +2326,7 @@
               accent: "any",
               route: "POST /api/v1/auth/register · /login · /refresh · /logout",
               desc: "Passwords are hashed with Argon2. Login enforces an atomic Lua 5/60s rate limit (fail-closed 503) and returns an HS256 access token (15m) plus a rotating refresh token (30d, stored SHA-256 hashed in PostgreSQL). Reusing a rotated refresh token revokes the entire token family.",
-              tags: ["PostgreSQL: users, refresh_tokens", "Redis DB 0: login rate limit", "Token-family revocation"],
+              tags: ["PostgreSQL: users, refresh_tokens", "Shared Redis: login rate limit", "Token-family revocation"],
             },
             {
               num: "02",
@@ -2357,8 +2361,8 @@
               role: "Agent / Admin",
               accent: "agent",
               route: "POST /assign · /comments · /tags · GET /tickets?q=",
-              desc: "Agents and admins assign tickets (agents/admins only), attach idempotent tags, and post replies — the first agent/admin comment stamps first_response_at once. Ticket list queries use versioned Redis DB 0 caching (45s TTL) and PostgreSQL GIN full-text search across titles, descriptions, and comments.",
-              tags: ["Redis DB 0: 45s scoped cache", "TSVECTOR + GIN FTS", "first_response_at stamp"],
+              desc: "Agents and admins assign tickets (agents/admins only), attach idempotent tags, and post replies — the first agent/admin comment stamps first_response_at once. Ticket list queries use versioned Shared Redis caching (45s TTL) and PostgreSQL GIN full-text search across titles, descriptions, and comments.",
+              tags: ["Shared Redis: 45s scoped cache", "TSVECTOR + GIN FTS", "first_response_at stamp"],
             },
             {
               num: "06",
@@ -2376,7 +2380,7 @@
               accent: "worker",
               route: "send_webhook · */2m sweeper · */5m check_sla_breaches",
               desc: "Taskiq workers claim webhook rows using FOR UPDATE SKIP LOCKED, sign '{timestamp}.{raw_body}' with HMAC-SHA256, and retry transient errors up to 6× with exponential backoff + jitter (plus admin 202 manual retry). A 2-minute sweeper replays stuck rows, and a 5-minute SLA cron inserts breaches with ON CONFLICT DO NOTHING.",
-              tags: ["Redis DB 1: Taskiq Streams", "FOR UPDATE SKIP LOCKED", "ON CONFLICT DO NOTHING"],
+              tags: ["Shared Redis: Taskiq Streams", "FOR UPDATE SKIP LOCKED", "ON CONFLICT DO NOTHING"],
             },
             {
               num: "08",
@@ -2396,7 +2400,7 @@
           caption: "If Redis restarts before enqueueing, the outbox row remains pending and the 2-minute sweeper replays it.",
           nodes: [
             { num: "01", title: "Single DB TX", role: "PostgreSQL", accent: "any", route: "BEGIN ... COMMIT", desc: "The ticket update, ticket_events audit row, and pending webhook_deliveries outbox row are written inside one atomic transaction with a unique (endpoint, event) constraint.", tags: ["Atomicity", "uq_webhook_delivery_endpoint_event"] },
-            { num: "02", title: "Post-Commit .kiq()", role: "FastAPI", accent: "customer", route: "JobDispatcher.enqueue_webhook_delivery()", desc: "Application code talks only to the JobDispatcher protocol. After DB commit succeeds, send_webhook.kiq() pushes the delivery ID to Redis DB 1 (Taskiq Streams, noeviction).", tags: ["Redis DB 1", "Queue isolation"] },
+            { num: "02", title: "Post-Commit .kiq()", role: "FastAPI", accent: "customer", route: "JobDispatcher.enqueue_webhook_delivery()", desc: "Application code talks only to the JobDispatcher protocol. After DB commit succeeds, send_webhook.kiq() pushes the delivery ID to Shared Redis (Taskiq Streams, noeviction).", tags: ["Shared Redis", "Separate stream key"] },
             { num: "03", title: "Worker Claim", role: "Taskiq", accent: "worker", route: "SELECT ... FOR UPDATE SKIP LOCKED", desc: "Multiple concurrent workers never process the same delivery row simultaneously because each worker claims the row exclusively with SKIP LOCKED.", tags: ["No double-send", "when_executed ack"] },
             { num: "04", title: "Validate & Sign", role: "Security", accent: "agent", route: "POST https://... (10s timeout, no redirects)", desc: "Re-validates HTTPS on port 443, rejects embedded credentials and non-public IPs, decrypts the signing secret via MultiFernet, and sends X-PulseDesk-Signature (HMAC-SHA256 over timestamp.body).", tags: ["SSRF guard", "HMAC-SHA256", "trust_env=False"] },
             { num: "05", title: "Retry or Sweep", role: "Recovery", accent: "admin", route: "cron */2m · POST .../retry (202)", desc: "408/429/5xx/timeouts retry up to 6 attempts with backoff + jitter (max 3600s). Permanent 4xx fails immediately. The 2-minute sweeper recovers missed rows; admins can manually retry failed rows (202).", tags: ["6 attempts max", "*/2m sweeper", "202 Accepted"] },
@@ -2408,7 +2412,7 @@
           badge: "Idempotent",
           caption: "Overlapping scheduler runs cannot emit duplicate breach records or duplicate webhook alerts.",
           nodes: [
-            { num: "01", title: "Scheduler Trigger", role: "Taskiq", accent: "worker", route: "schedule_id: check-sla-breaches-every-five-minutes", desc: "A single Taskiq scheduler instance dispatches check_sla_breaches every 5 minutes onto Redis DB 1.", tags: ["Single scheduler", "cron */5 * * * *"] },
+            { num: "01", title: "Scheduler Trigger", role: "Taskiq", accent: "worker", route: "schedule_id: check-sla-breaches-every-five-minutes", desc: "A single Taskiq scheduler instance dispatches check_sla_breaches every 5 minutes onto Shared Redis.", tags: ["Single scheduler", "cron */5 * * * *"] },
             { num: "02", title: "Partial Index Scan", role: "PostgreSQL", accent: "customer", route: "ix_tickets_first_response_due / ix_tickets_resolution_due", desc: "Scans only active, non-deleted tickets (ignoring resolved, closed, and soft-deleted rows) whose first-response or resolution deadline has passed.", tags: ["Partial indexes", "Fast scan"] },
             { num: "03", title: "Atomic Breach Insert", role: "Idempotent", accent: "agent", route: "INSERT sla_breaches ON CONFLICT DO NOTHING", desc: "Enforces uq_sla_breach_ticket_type so each ticket can record at most one first_response breach and one resolution breach, even under parallel runs.", tags: ["Zero duplicates", "Concurrency-safe"] },
             { num: "04", title: "Event & Outbox", role: "Post-Commit", accent: "admin", route: "ticket.sla_breached -> send_webhook.kiq()", desc: "Only newly inserted breach rows generate a system ticket.sla_breached audit event and matching webhook_deliveries rows, dispatched after commit.", tags: ["Audit trail", "Webhook alert"] },
@@ -2422,7 +2426,7 @@
           nodes: [
             { num: "01", title: "JWT & Rate Limit", role: "API Edge", accent: "any", route: "Bearer JWT + Lua fixed-window limiter", desc: "Validates HS256 token signature, required claims (sub, type, jti, iat, exp), and exact token type (access vs refresh). Authenticated calls share an atomic 20/s per-user Lua limit (fail-open).", tags: ["Strict token type", "20/s fail-open"] },
             { num: "02", title: "Org Membership", role: "RBAC", accent: "admin", route: "/api/v1/organizations/{organization_id}/...", desc: "Checks membership before touching tenant data. Non-members and cross-tenant ID mix-ups return 404 (never leaking existence); insufficient roles return 403.", tags: ["404 non-member", "403 role denied"] },
-            { num: "03", title: "Scoped Cache Key", role: "Redis DB 0", accent: "customer", route: "org:{id}:v{ver}:tickets:{scope}:{sha256}", desc: "Scope is 'all' for admins/agents and 'user:{user_id}' for customers so cached responses never leak between users or tenants. Mutations INCR the org version after commit.", tags: ["Customer isolation", "INCR invalidation"] },
+            { num: "03", title: "Scoped Cache Key", role: "Shared Redis", accent: "customer", route: "org:{id}:v{ver}:tickets:{scope}:{sha256}", desc: "Scope is 'all' for admins/agents and 'user:{user_id}' for customers so cached responses never leak between users or tenants. Mutations INCR the org version after commit.", tags: ["Customer isolation", "INCR invalidation"] },
             { num: "04", title: "Composite FKs", role: "PostgreSQL", accent: "worker", route: "8 Composite ForeignKeyConstraints", desc: "Database-level composite keys enforce matching organization_id across tickets.assigned_to, comments, events, SLA breaches, ticket_tags (×2), and webhook_deliveries (×2).", tags: ["8 composite FKs", "7/7 E2E checks"] },
           ],
         },
@@ -2546,7 +2550,15 @@
             const data = await res.json();
             const deps = data.dependencies || {};
             if (data.environment) {
-              envBadge.textContent = `${data.environment} · v1.0.0`;
+              envBadge.textContent = data.version
+                ? `${data.environment} · v${data.version}`
+                : data.environment;
+            }
+            if (data.redis_cache_role) {
+              roles.redis.textContent = data.redis_cache_role;
+            }
+            if (data.redis_broker_role) {
+              roles.broker.textContent = data.redis_broker_role;
             }
 
             setPill("api", "ok", "Healthy");
@@ -2557,9 +2569,15 @@
             const allOk = deps.database === "ok" && deps.redis === "ok" && deps.redis_broker === "ok";
             heroDot.className = "eyebrow-dot " + (allOk ? "ok" : "err");
             heroStatusText.textContent = allOk ? "All systems operational" : "Partial service degradation";
-            statusSummary.textContent = allOk
-              ? "PostgreSQL, cache Redis, and broker Redis all responded to readiness checks."
-              : "One or more backing dependencies reported an issue.";
+            if (!allOk) {
+              statusSummary.textContent = "One or more backing dependencies reported an issue.";
+            } else if (data.redis_shared === true) {
+              statusSummary.textContent =
+                "PostgreSQL and the shared Redis instance responded to readiness checks. The cache and Taskiq clients remain separate connections, but they use the same Redis database.";
+            } else {
+              statusSummary.textContent =
+                "PostgreSQL, cache Redis, and broker Redis all responded to readiness checks.";
+            }
           } else {
             const apiAlive = await checkLiveFallback();
             setPill("api", apiAlive ? "ok" : "err", apiAlive ? "Live" : "Offline");
