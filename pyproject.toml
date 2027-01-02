@@ -34,3 +34,10 @@ pythonpath = ["."]
 markers = [
     "broker_integration: tests requiring a real Redis Streams broker (run with TASKIQ_BROKER=redis)",
 ]
+
+[tool.ruff]
+target-version = "py313"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/api/integration_tests/test_organization_authorization_integration.py" = ["B008"]
