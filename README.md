@@ -4,7 +4,11 @@ A production-style, multi-tenant customer support and ticket management REST API
 
 PulseDesk isolates every tenant at both the API layer (`/api/v1/organizations/{organization_id}/...`) and the database layer (via 8 composite foreign keys in PostgreSQL). It delivers event webhooks reliably using a transactional outbox, tracks SLA breaches on a schedule, and ships with unit tests, real PostgreSQL/Redis integration tests, and an 11-stage live end-to-end test suite.
 
-<a href="https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing" target="_blank" rel="noopener noreferrer"><strong>Watch the Demo Video</strong></a>
+<a href="https://pulsedesk-api-1xqa.onrender.com" target="_blank" rel="noopener noreferrer"><strong>Live API</strong></a>
+·
+<a href="https://pulsedesk-api-1xqa.onrender.com/docs" target="_blank" rel="noopener noreferrer"><strong>Swagger Docs</strong></a>
+·
+<a href="https://drive.google.com/file/d/1BAXctprlmKYoxDJP8fC6fn9sYpAl98Pk/view?usp=sharing" target="_blank" rel="noopener noreferrer"><strong>Watch the Demo Video</strong></a>
 
 ---
 
@@ -49,11 +53,12 @@ Because PulseDesk is designed as a production-style reference backend, it avoids
 |---|---|
 | Language & Tooling | Python 3.13+, `uv` (`pyproject.toml` + `uv.lock`) |
 | API & Validation | FastAPI, Pydantic v2, `pydantic-settings`, Uvicorn |
-| Database & Migrations | PostgreSQL 18 (Docker), SQLAlchemy 2.x (async), `asyncpg`, Alembic |
-| Cache, Rate Limits & Queue | Redis 7 (DB 0: cache/rate limits, DB 1: Taskiq broker), Taskiq + `taskiq-redis` (`RedisStreamBroker`) |
+| Database & Migrations | PostgreSQL 18 (Neon in production / Docker locally), SQLAlchemy 2.x (async), `asyncpg`, Alembic |
+| Cache, Rate Limits & Queue | Redis (shared Upstash Redis in production; DB 0 cache/limits & DB 1 broker locally), Taskiq + `taskiq-redis` (`RedisStreamBroker`) |
 | Auth & Crypto | `pwdlib[argon2]`, `pyjwt`, `cryptography` (`MultiFernet`) |
 | HTTP Client & Monitoring | `httpx`, `sentry-sdk[fastapi]` |
-| Testing & Quality | `pytest`, `pytest-asyncio`, `ruff`, `mypy` |
+| Deployment & CI | Render (multi-stage non-root `Dockerfile`), GitHub Actions (4-job CI) |
+| Testing & Quality | `pytest` (761 tests), `pytest-asyncio`, 11-stage / 23-check E2E, `ruff`, `mypy` |
 
 ---
 
@@ -127,7 +132,8 @@ Paste both generated values into `.env` with no spaces around `=`. Never commit 
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | Yes | — | Async SQLAlchemy PostgreSQL DSN (`localhost:5433` matches `docker-compose.yml`) |
+| `DATABASE_URL` | Yes | — | Pooled async SQLAlchemy PostgreSQL DSN (`localhost:5433` matches `docker-compose.yml`) |
+| `DATABASE_URL_UNPOOLED` | In production | `None` | Direct PostgreSQL DSN used by Alembic migrations (required when `ENVIRONMENT=production`) |
 | `REDIS_CACHE_URL` | Yes | — | Redis URL for caching and rate limiting (DB `0`) |
 | `REDIS_BROKER_URL` | Yes | — | Redis URL for Taskiq Streams broker (DB `1`) |
 | `TASKIQ_BROKER` | No | `redis` | `redis` or `memory` (used in unit/in-process tests) |
@@ -276,7 +282,11 @@ flowchart TD
 ```
 
 - **Queue isolation:** Application services depend only on the `JobDispatcher` protocol (`app/services/dispatcher.py`). Only `app/workers/` imports Taskiq.
-- **Redis separation:** Logical DB `0` handles caching and rate limiting; logical DB `1` handles Taskiq streams (`--appendonly yes`, `--maxmemory-policy noeviction`). Use two separate Redis instances in production.
+- **Redis topology (production vs. local):**
+  - **Production (Render + Upstash):** Cache, rate limits, and Taskiq Streams share one Upstash Redis database using **separate client connections and separate stream keys**.
+  - **Local / CI (Docker Compose & GitHub Actions):** Logical DB `0` handles caching and rate limiting; logical DB `1` handles Taskiq streams (`--appendonly yes`, `--maxmemory-policy noeviction`).
+  - `/health/ready` dynamically detects whether `REDIS_CACHE_URL` and `REDIS_BROKER_URL` share the same database and returns safe non-secret role labels (`redis_shared`, `redis_cache_role`, `redis_broker_role`) without exposing URLs, hosts, or credentials.
+- **Neon PostgreSQL TLS:** `app/db/connection.py` strips libpq-only query parameters (`sslmode`, `channel_binding`) for `asyncpg` and enables verified TLS (`ssl=True`) automatically for `*.neon.tech` hosts.
 
 ### Webhook Outbox, Retries, Sweeper & Manual Retry
 
@@ -318,12 +328,12 @@ flowchart LR
 
 ## Core Backend Internals
 
-### Redis DB 0 vs. Redis DB 1
+### Redis Roles (Shared Upstash in Production vs. Split DBs Locally)
 
-| Database | Env Variable | Policy / Purpose | If Redis Goes Down |
+| Role | Env Variable | Policy / Purpose | If Redis Goes Down |
 |---|---|---|---|
-| **Redis DB 0** | `REDIS_CACHE_URL` | **Ticket-list cache** (`45s` TTL, versioned keys) and **Lua rate limits** | Cache bypassed (reads hit PostgreSQL). API rate limit (`20/s`) **fails open**; login rate limit (`5/60s`) **fails closed (`503`)**. |
-| **Redis DB 1** | `REDIS_BROKER_URL` | **Taskiq `RedisStreamBroker`** job queue (`--appendonly yes`, `--maxmemory-policy noeviction`) | Jobs are **not lost** — webhook rows stay `pending` in PostgreSQL and the 2-minute sweeper re-enqueues them once Redis recovers. |
+| **Cache & Rate Limits** | `REDIS_CACHE_URL` | **Ticket-list cache** (`45s` TTL, versioned keys) and **Lua rate limits** (`DB 0` locally, shared DB on Upstash) | Cache bypassed (reads hit PostgreSQL). API rate limit (`20/s`) **fails open**; login rate limit (`5/60s`) **fails closed (`503`)**. |
+| **Taskiq Broker** | `REDIS_BROKER_URL` | **Taskiq `RedisStreamBroker`** job queue (`DB 1` locally with `noeviction`; separate stream key on shared Upstash Redis) | Jobs are **not lost** — webhook rows stay `pending` in PostgreSQL and the 2-minute sweeper re-enqueues them once Redis recovers. |
 
 ### Ticket-List Caching (`app/services/cache.py`)
 - Keys follow: `pulsedesk:cache:org:{org_id}:v{version}:tickets:{scope}:{sha256(query)}`.
@@ -409,12 +419,14 @@ pulsedesk/
 │   │   └── v1/                 # auth, organizations, tickets, comments, tags, sla, webhooks
 │   ├── core/                   # authorization, security, rate_limiter, exceptions, logging, middleware
 │   ├── db/
-│   │   ├── base.py, session.py
+│   │   ├── base.py, session.py, connection.py
 │   │   └── models/             # 14 SQLAlchemy ORM models
 │   ├── schemas/                # Pydantic request/response schemas
 │   ├── repositories/           # Data-access layer (org-scoped SQLAlchemy queries)
 │   ├── services/               # Business logic, cache service, JobDispatcher protocol
+│   ├── static/index.html       # Live landing page, status dashboard & flowchart
 │   └── workers/                # broker.py, dispatcher.py, scheduler.py, tasks.py
+├── .github/workflows/ci.yml    # 4-job GitHub Actions CI pipeline
 ├── migrations/                 # Async Alembic environment + versioned migrations
 ├── scripts/
 │   └── clear_data.py           # Safe interactive DB/cache cleanup utility
@@ -423,7 +435,8 @@ pulsedesk/
 │   ├── api/, core/, repositories/, schemas/, services/, workers/
 │   ├── integration/            # Real PostgreSQL, Redis & Redis Streams broker tests
 │   └── e2e_test.py             # Standalone 11-stage live HTTP E2E suite
-├── docker-compose.yml          # Local PostgreSQL 18.6 + Redis 7
+├── Dockerfile                  # Multi-stage non-root production image (UID 10001)
+├── docker-compose.yml          # Local PostgreSQL 18.6 + Redis 7 + app stack
 ├── .env.example                # Environment variable template
 ├── pyproject.toml
 └── uv.lock
@@ -433,7 +446,7 @@ pulsedesk/
 
 ## Testing
 
-PulseDesk has **3 testing layers**:
+PulseDesk has **3 testing layers** (**761 automated pytest tests** total: `751` outside `tests/integration/`, `8` PostgreSQL/Redis integration tests, `2` `broker_integration` tests — plus **11 E2E stages / 23 checks**):
 
 1. **Unit & Mocked API Tests** (`tests/api/`, `tests/core/`, `tests/repositories/`, `tests/schemas/`, `tests/services/`, `tests/workers/`) — fast tests covering business logic, validation, permissions, state transitions, caching, rate limiting, and worker handlers.
 2. **Real Infrastructure Integration Tests** (`tests/integration/`):
@@ -560,7 +573,24 @@ uv lock --check
 
 ---
 
+## Deployment & CI/CD
+
+### Live Production Deployment
+- **API & Landing Page:** Deployed on **Render** at [https://pulsedesk-api-1xqa.onrender.com](https://pulsedesk-api-1xqa.onrender.com) (Swagger UI at `/docs`, ReDoc at `/redoc`, readiness probe at `/health/ready`).
+- **Database:** **Neon PostgreSQL** with pooled `DATABASE_URL` for runtime traffic, direct `DATABASE_URL_UNPOOLED` for Alembic migrations, and automatic verified TLS (`ssl=True`) via `app/db/connection.py`.
+- **Redis:** **Shared Upstash Redis** instance shared by the cache/rate-limit client and Taskiq `RedisStreamBroker` using separate connections and stream keys.
+- **Container:** Multi-stage non-root `Dockerfile` built on `python:3.13-slim` with pinned `uv` (`0.14.0`), `uv sync --frozen --no-dev`, and runtime user UID `10001`.
+
+### GitHub Actions CI (`.github/workflows/ci.yml`)
+Every push to `main` and pull request runs 4 jobs:
+1. **Code quality** — `uv lock --check`, `ruff check .`, `ruff format --check .`, `mypy app`.
+2. **Automated tests (PostgreSQL 18 + Redis 7)** — `pytest -m "not broker_integration"` (759 tests) followed by `TASKIQ_BROKER=redis pytest -m broker_integration` (2 tests).
+3. **End-to-end tests** — applies migrations, boots `uvicorn`, waits on `/health/ready`, and runs the 11-stage / 23-check `tests/e2e_test.py` suite.
+4. **Build production Docker image** — verifies `docker build --tag pulsedesk:ci .`.
+
+---
+
 ## Current Status & Next Steps
 
-- **Completed:** Core API, multi-tenant schema & migrations, Redis caching/rate limiting, Taskiq worker/scheduler tasks, structured JSON logging, Sentry wiring, broker Redis readiness check, auto-created default SLA policies, real PostgreSQL/Redis/broker integration tests, 11-stage E2E suite, DB cleanup script, and `.env.example`.
-- **Not yet added:** Multi-stage `Dockerfile` / `.dockerignore`, full Compose stack (`api`, `worker`, `scheduler`, `migrate`), `Makefile`, GitHub Actions CI, load-test results, AWS deployment (EC2 + TLS + backups), and custom `httpx` DNS-pinning transport hardening.
+- **Completed:** Core API (29 routes across 7 modules), multi-tenant schema (14 tables, 8 composite FKs) & migrations, Redis caching/rate limiting, Taskiq worker/scheduler tasks, structured JSON logging, Sentry wiring, dynamic `/health/ready` topology detection, Neon TLS & Render deployment, multi-stage non-root `Dockerfile`, Docker Compose stack, 4-job GitHub Actions CI, 761 automated pytest tests, 11-stage / 23-check E2E suite, DB cleanup script, landing page, and updated demo video.
+- **Optional next steps:** Custom `httpx` DNS-pinning transport hardening, load-test benchmarks, and automated database backup/restore drills.

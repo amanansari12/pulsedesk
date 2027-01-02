@@ -20,7 +20,7 @@ def test_landing_page_returns_html_and_key_links() -> None:
     assert 'id="role-broker"' in response.text
     assert "https://github.com/amanansari12/pulsedesk" in response.text
     assert (
-        "https://drive.google.com/file/d/12fcWgS9nRzK6pidfBG6bcr1XWVZWlTHT/view?usp=sharing"
+        "https://drive.google.com/file/d/1BAXctprlmKYoxDJP8fC6fn9sYpAl98Pk/view?usp=sharing"
         in response.text
     )
 
